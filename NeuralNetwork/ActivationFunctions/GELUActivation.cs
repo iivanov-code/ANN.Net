@@ -49,7 +49,7 @@ namespace ANN.Net.ActivationFunctions
 
         private double Inner(double x)
         {
-            return Math.Sqrt(2 / Math.PI) * (x + (double)alpha * Math.Pow(x, 3));
+            return Math.Sqrt(2 / Math.PI) * (x + ((double)alpha * (x * x * x)));
         }
     }
 }

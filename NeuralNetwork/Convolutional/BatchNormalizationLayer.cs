@@ -125,7 +125,11 @@ namespace ANN.Net.Convolutional
                     double sum = 0, squares = 0;
                     for (int i = start; i < start + positions; i++) sum += (float)input[i];
                     mean = sum / positions;
-                    for (int i = start; i < start + positions; i++) squares += Math.Pow((float)input[i] - mean, 2);
+                    for (int i = start; i < start + positions; i++)
+                    {
+                        double deviation = (float)input[i] - mean;
+                        squares += deviation * deviation;
+                    }
                     variance = squares / positions;
 
                     double unbiased = positions > 1 ? squares / (positions - 1) : variance;

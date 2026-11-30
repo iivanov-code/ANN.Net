@@ -23,7 +23,7 @@ namespace ANN.Net.ActivationFunctions
 
         public Quad Derivative(Quad x)
         {
-            return (Quad)(1 / (Math.Pow(x, 2) + 1));
+            return (Quad)(1 / (((double)x * x) + 1));
         }
 
         public static Quad Activate(ref Quad x)

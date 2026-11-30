@@ -30,7 +30,7 @@ namespace ANN.Net.ActivationFunctions
 
         public Quad Activation(ref Quad x)
         {
-            x = (Quad)(1 / (1 + Math.Pow(Math.E, -x))); // standard sigmoid
+            x = (Quad)(1 / (1 + Math.Exp(-(double)x))); // standard sigmoid
             return x;
         }
 

@@ -20,7 +20,8 @@ namespace ANN.Net.ActivationFunctions
 
         public Quad Derivative(Quad x)
         {
-            return (Quad)(1 / Math.Pow(1 + Math.Abs(x), 2));
+            float denominator = 1 + Math.Abs((float)x);
+            return (Quad)(1 / ((double)denominator * denominator));
         }
     }
 }

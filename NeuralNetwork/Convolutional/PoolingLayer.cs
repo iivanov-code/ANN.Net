@@ -60,15 +60,25 @@ namespace ANN.Net.Convolutional
                         Quad max = Quad.NegativeInfinity, sum = 0;
                         int maxIndex = -1, count = 0;
 
-                        foreach (int inputIndex in Window(c, oy, ox))
+                        for (int ky = 0; ky < Size; ky++)
                         {
-                            Quad value = input[inputIndex];
-                            sum += value;
-                            count++;
-                            if (maxIndex < 0 || value > max)
+                            int iy = (oy * Stride) - Padding + ky;
+                            if (iy < 0 || iy >= InputShape.Height) continue;
+
+                            for (int kx = 0; kx < Size; kx++)
                             {
-                                max = value;
-                                maxIndex = inputIndex;
+                                int ix = (ox * Stride) - Padding + kx;
+                                if (ix < 0 || ix >= InputShape.Width) continue;
+
+                                int inputIndex = InputShape.Index(c, iy, ix);
+                                Quad value = input[inputIndex];
+                                sum += value;
+                                count++;
+                                if (maxIndex < 0 || value > max)
+                                {
+                                    max = value;
+                                    maxIndex = inputIndex;
+                                }
                             }
                         }
 
@@ -102,35 +112,22 @@ namespace ANN.Net.Convolutional
                             continue;
                         }
 
-                        var window = new System.Collections.Generic.List<int>(Window(c, oy, ox));
-                        Quad share = outputGradient[outputIndex] / window.Count;
-                        foreach (int inputIndex in window)
+                        // the window's real positions: rows times columns inside the input
+                        int firstRow = Math.Max(0, Padding - (oy * Stride)), lastRow = Math.Min(Size, InputShape.Height + Padding - (oy * Stride));
+                        int firstColumn = Math.Max(0, Padding - (ox * Stride)), lastColumn = Math.Min(Size, InputShape.Width + Padding - (ox * Stride));
+                        Quad share = outputGradient[outputIndex] / ((lastRow - firstRow) * (lastColumn - firstColumn));
+                        for (int ky = firstRow; ky < lastRow; ky++)
                         {
-                            inputGradient[inputIndex] += share;
+                            for (int kx = firstColumn; kx < lastColumn; kx++)
+                            {
+                                inputGradient[InputShape.Index(c, (oy * Stride) - Padding + ky, (ox * Stride) - Padding + kx)] += share;
+                            }
                         }
                     }
                 }
             }
 
             return inputGradient;
-        }
-
-        /// <summary>
-        /// Input positions under the window at the output position, without the padding
-        /// </summary>
-        private System.Collections.Generic.IEnumerable<int> Window(int channel, int outputRow, int outputColumn)
-        {
-            for (int ky = 0; ky < Size; ky++)
-            {
-                int iy = (outputRow * Stride) - Padding + ky;
-                if (iy < 0 || iy >= InputShape.Height) continue;
-
-                for (int kx = 0; kx < Size; kx++)
-                {
-                    int ix = (outputColumn * Stride) - Padding + kx;
-                    if (ix >= 0 && ix < InputShape.Width) yield return InputShape.Index(channel, iy, ix);
-                }
-            }
         }
     }
 }

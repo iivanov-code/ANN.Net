@@ -31,12 +31,13 @@ namespace ANN.Net.ActivationFunctions
 
         public Quad Activation(ref Quad x)
         {
-            return (Quad)(x / Math.Sqrt(1 + alpha * Math.Pow(x, 2)));
+            return (Quad)(x / Math.Sqrt(1 + (alpha * ((double)x * x))));
         }
 
         public Quad Derivative(Quad x)
         {
-            return (Quad)Math.Pow(1 / Math.Sqrt(1 + alpha * Math.Pow(x, 2)), 3);
+            double root = 1 / Math.Sqrt(1 + (alpha * ((double)x * x)));
+            return (Quad)(root * root * root);
         }
     }
 }

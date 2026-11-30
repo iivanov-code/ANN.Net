@@ -24,11 +24,11 @@ namespace ANN.Net.ActivationFunctions
             }
             else if (x >= 0 && x <= 2)
             {
-                return (Quad)(x - Math.Pow(x, 2) / 4);
+                return (Quad)(x - ((double)x * x / 4));
             }
             else if (x >= -2 && x < 0)
             {
-                return (Quad)(x + Math.Pow(x, 2) / 4);
+                return (Quad)(x + ((double)x * x / 4));
             }
             else// if (x < -2)
             {

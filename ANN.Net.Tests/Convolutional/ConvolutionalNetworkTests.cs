@@ -134,6 +134,16 @@ namespace ANN.Net.Tests.Convolutional
             AssertInputGradient(new PoolingLayer(new Shape(2, 7, 6), type, size, stride), new Random(size * 10 + stride), distinct: type == PoolingType.Max);
         }
 
+        [Theory]
+        [InlineData(PoolingType.Average, 3, 2, 1)]
+        [InlineData(PoolingType.Average, 2, 1, 1)]
+        [InlineData(PoolingType.Max, 3, 2, 1)]
+        public void PaddedPooling_GradientsMatchFiniteDifferences(PoolingType type, int size, int stride, int padding)
+        {
+            // windows at the border cover padding, which never counts: average pooling divides by the real positions
+            AssertInputGradient(new PoolingLayer(new Shape(2, 5, 4), type, size, stride, padding), new Random((size * 10) + stride), distinct: type == PoolingType.Max);
+        }
+
         [Fact]
         public void Dense_GradientsMatchFiniteDifferences()
         {

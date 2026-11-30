@@ -126,15 +126,11 @@ namespace ANN.Net.Transformers
                     TransformerUtils.SoftMax(scores);
                     attentionWeights[head][i] = scores;
 
-                    for (int c = 0; c < this.headDimension; c++)
+                    // value row by value row; every output still adds its products in key order, starting from 0
+                    Span<Quad> output = concatenated[i].AsSpan(offset, this.headDimension);
+                    for (int j = 0; j < length; j++)
                     {
-                        Quad sum = 0;
-                        for (int j = 0; j < length; j++)
-                        {
-                            sum += scores[j] * values[j][offset + c];
-                        }
-
-                        concatenated[i][offset + c] = sum;
+                        Utils.VectorMath.Axpy(scores[j], values[j].AsSpan(offset, this.headDimension), output);
                     }
                 }
             }
