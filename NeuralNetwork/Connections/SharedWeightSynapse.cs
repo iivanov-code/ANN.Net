@@ -25,11 +25,7 @@ namespace ANN.Net.Connections
 
         public void Propagate(NeuronPropagateEventArgs value)
         {
-            Output.Propagate(new NeuronPropagateEventArgs(value.Value * SharedWeight.Value)
-            {
-                ShouldActivate = value.ShouldActivate,
-                ClearValue = value.ClearValue
-            });
+            Deliver.Signal(Output, value.Value * SharedWeight.Value, value.ShouldActivate, value.ClearValue);
         }
 
         /// <summary>
@@ -46,10 +42,7 @@ namespace ANN.Net.Connections
                 SharedWeight.AddGradient(delta * Input.Value);
             }
 
-            Input?.Backpropagate(new BackpropagateEventArgs(delta, weighted, null)
-            {
-                ShouldActivate = errorSignal.ShouldActivate
-            });
+            Deliver.Error(Input, delta, weighted, errorSignal.ShouldActivate);
         }
 
         public override void UpdateWeight(Quad gradient)

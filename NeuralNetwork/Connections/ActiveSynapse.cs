@@ -50,10 +50,7 @@ namespace ANN.Net.Connections
                 this.UpdateWeight(delta * this.Input.Value);
             }
 
-            this.Input?.Backpropagate(new BackpropagateEventArgs(delta, weighted, null)
-            {
-                ShouldActivate = errorSignal.ShouldActivate
-            });
+            Deliver.Error(this.Input, delta, weighted, errorSignal.ShouldActivate);
         }
 
         /// <summary>
@@ -61,11 +58,7 @@ namespace ANN.Net.Connections
         /// </summary>
         public virtual void Propagate(NeuronPropagateEventArgs value)
         {
-            this.Output.Propagate(new NeuronPropagateEventArgs(value.Value * Weight)
-            {
-                ShouldActivate = value.ShouldActivate,
-                ClearValue = value.ClearValue
-            });
+            Deliver.Signal(this.Output, value.Value * Weight, value.ShouldActivate, value.ClearValue);
         }
     }
 }

@@ -1,5 +1,6 @@
 ﻿using System;
 using ANN.Net.Abstractions.Arguments;
+using ANN.Net.Abstractions.Collections;
 using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Interfaces.Neurons;
 
@@ -31,6 +32,12 @@ namespace ANN.Net.Neurons
         public override void Propagate(NeuronPropagateEventArgs value)
         {
             Inputs.AccountSignal(value);
+        }
+
+        internal override void Receive(Quad value, bool shouldActivate, bool clearValue)
+        {
+            if (Inputs is Synapses local) local.AccountSignal(value, shouldActivate, clearValue);
+            else base.Receive(value, shouldActivate, clearValue);
         }
     }
 }

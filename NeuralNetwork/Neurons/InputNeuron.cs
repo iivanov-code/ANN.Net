@@ -1,5 +1,6 @@
 ﻿using System;
 using ANN.Net.Abstractions.Arguments;
+using ANN.Net.Abstractions.Collections;
 using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Interfaces.Neurons;
 
@@ -21,6 +22,12 @@ namespace ANN.Net.Neurons
         {
             // the error of every output synapse is collected; once complete FeedbackError stores the gradient
             Outputs.AccumulateError(errorSignal);
+        }
+
+        internal override void ReceiveError(Quad errorSignal, float weightedSignal, bool shouldActivate)
+        {
+            if (Outputs is Synapses local) local.AccumulateError(weightedSignal, shouldActivate);
+            else base.ReceiveError(errorSignal, weightedSignal, shouldActivate);
         }
 
         public override void Propagate(NeuronPropagateEventArgs value)

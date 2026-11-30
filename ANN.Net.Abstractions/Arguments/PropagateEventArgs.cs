@@ -4,6 +4,13 @@ namespace ANN.Net.Abstractions.Arguments
 {
     public class PropagateEventArgs : EventArgs
     {
+        /// <summary>
+        /// For derived types that keep their values themselves
+        /// </summary>
+        protected PropagateEventArgs()
+        {
+        }
+
         public PropagateEventArgs(int count)
         {
             Values = new Quad[count];
@@ -15,6 +22,6 @@ namespace ANN.Net.Abstractions.Arguments
         }
 
         public bool ClearValue { get; set; }
-        public Quad[] Values { get; set; }
+        public virtual Quad[] Values { get; set; }
     }
 }

@@ -49,9 +49,19 @@ namespace ANN.Net.Abstractions.Collections
         /// </summary>
         public void AccountSignal(NeuronPropagateEventArgs value)
         {
+            ArgumentNullException.ThrowIfNull(value);
+            AccountSignal(value.Value, value.ShouldActivate, value.ClearValue);
+        }
+
+        /// <summary>
+        /// <see cref="AccountSignal(NeuronPropagateEventArgs)"/> without a message object, for synapses that deliver
+        /// their weighted value directly
+        /// </summary>
+        public void AccountSignal(Quad value, bool shouldActivate, bool clearValue)
+        {
             lock (padlock)
             {
-                Value += value.Value;
+                Value += value;
 
                 checked
                 {
@@ -66,8 +76,8 @@ namespace ANN.Net.Abstractions.Collections
 
                     sendPropagateValue(new NeuronPropagateEventArgs(sum)
                     {
-                        ShouldActivate = value.ShouldActivate,
-                        ClearValue = value.ClearValue
+                        ShouldActivate = shouldActivate,
+                        ClearValue = clearValue
                     });
                 }
             }
@@ -79,9 +89,19 @@ namespace ANN.Net.Abstractions.Collections
         /// </summary>
         public void AccumulateError(BackpropagateEventArgs errorSignal)
         {
+            ArgumentNullException.ThrowIfNull(errorSignal);
+            AccumulateError(errorSignal.ErrorWeightedSignal, errorSignal.ShouldActivate);
+        }
+
+        /// <summary>
+        /// <see cref="AccumulateError(BackpropagateEventArgs)"/> without a message object, for synapses that deliver
+        /// their weighted error directly
+        /// </summary>
+        public void AccumulateError(float weightedSignal, bool shouldActivate)
+        {
             lock (padlock)
             {
-                Value += errorSignal.ErrorWeightedSignal;
+                Value += weightedSignal;
 
                 checked
                 {
@@ -96,7 +116,7 @@ namespace ANN.Net.Abstractions.Collections
 
                     sendBackpropagateValue(new BackpropagateEventArgs(sum)
                     {
-                        ShouldActivate = errorSignal.ShouldActivate
+                        ShouldActivate = shouldActivate
                     });
                 }
             }
