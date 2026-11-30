@@ -112,6 +112,7 @@ namespace ANN.Net.Tests.Convolutional
         [InlineData(3, 2, 1, 1, 2)]
         [InlineData(4, 2, 1, 0, 3)]
         [InlineData(2, 3, 0, 2, 2)]
+        [InlineData(5, 1, 3, 0, 1)]   // the first kernel row and column never reach the 1 x 2 output
         public void Gradients_MatchFiniteDifferences(int kernel, int stride, int padding, int outputPadding, int channels)
         {
             var random = new Random((kernel * 100) + (stride * 10) + padding);
@@ -119,9 +120,14 @@ namespace ANN.Net.Tests.Convolutional
             TransposedConvolutionLayer layer = Layer(new Shape(channels, 3, 4), 2, kernel, stride, padding, outputPadding, ActivationTypes.HyperbolicTangens,
                                                      optimizers: optimizers);
 
-            ConvolutionalNetworkTests.AssertInputGradient(layer, random);
-            ConvolutionalNetworkTests.AssertParameterGradients(layer, layer.Weights, optimizers, random);
-            ConvolutionalNetworkTests.AssertParameterGradients(layer, layer.Biases, optimizers, random);
+            // several steps, since the layer keeps its gradient arrays between samples
+            for (int step = 0; step < 2; step++)
+            {
+                foreach (LearningRateOptimizer optimizer in optimizers) optimizer.LearningRate = 0;
+                ConvolutionalNetworkTests.AssertInputGradient(layer, random);
+                ConvolutionalNetworkTests.AssertParameterGradients(layer, layer.Weights, optimizers, random);
+                ConvolutionalNetworkTests.AssertParameterGradients(layer, layer.Biases, optimizers, random);
+            }
         }
 
         /// <summary>

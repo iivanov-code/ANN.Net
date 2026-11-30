@@ -9,22 +9,7 @@ namespace ANN.Net.Recurrent
         /// <summary>
         /// output += x * row
         /// </summary>
-        public static void Axpy(float x, ReadOnlySpan<float> row, Span<float> output)
-        {
-            int length = row.Length, i = 0;
-            if (Vector.IsHardwareAccelerated && length >= Vector<float>.Count)
-            {
-                var factor = new Vector<float>(x);
-                ref float source = ref MemoryMarshal.GetReference(row);
-                ref float target = ref MemoryMarshal.GetReference(output);
-                for (; i <= length - Vector<float>.Count; i += Vector<float>.Count)
-                {
-                    (Vector.LoadUnsafe(ref target, (nuint)i) + (factor * Vector.LoadUnsafe(ref source, (nuint)i))).StoreUnsafe(ref target, (nuint)i);
-                }
-            }
-
-            for (; i < length; i++) output[i] += x * row[i];
-        }
+        public static void Axpy(float x, ReadOnlySpan<float> row, Span<float> output) => Utils.VectorMath.Axpy(x, row, output);
 
         public static float Dot(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
         {

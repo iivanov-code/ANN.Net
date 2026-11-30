@@ -4,6 +4,7 @@ using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Optimizers;
 using ANN.Net.Transformers;
 using ANN.Net.Optimizers;
+using ANN.Net.Utils;
 
 namespace ANN.Net.Convolutional
 {
@@ -90,21 +91,47 @@ namespace ANN.Net.Convolutional
             return (((((filter * InputShape.Channels) + channel) * KernelHeight) + row) * KernelWidth) + column;
         }
 
+        /// <summary>
+        /// Every output starts with its bias and adds input · weight for the kernel positions in channel, kernel row,
+        /// kernel column order; positions in the zero padding add nothing and are skipped. The loops run weight by
+        /// weight, so a row of outputs takes one weight and, with stride 1, a contiguous row of inputs
+        /// </summary>
         public Quad[] Propagate(Quad[] input)
         {
             lastInput = input;
             Shape output = OutputShape;
             var sums = new Quad[output.Size];
+            int positions = output.Height * output.Width;
+            Quad[] weights = Weights.Values;
 
             for (int f = 0; f < output.Channels; f++)
             {
-                for (int oy = 0; oy < output.Height; oy++)
+                if (Biases != null) Array.Fill(sums, Biases.Values[f], f * positions, positions);
+
+                for (int c = 0; c < InputShape.Channels; c++)
                 {
-                    for (int ox = 0; ox < output.Width; ox++)
+                    for (int ky = 0; ky < KernelHeight; ky++)
                     {
-                        Quad sum = Biases?.Values[f] ?? 0;
-                        ForEachInput(oy, ox, (c, iy, ix, ky, kx) => sum += input[InputShape.Index(c, iy, ix)] * Weights.Values[WeightIndex(f, c, ky, kx)]);
-                        sums[output.Index(f, oy, ox)] = sum;
+                        (int firstRow, int lastRow) = VectorMath.ConvolutionRange(ky, Stride, Padding, InputShape.Height, output.Height);
+                        for (int kx = 0; kx < KernelWidth; kx++)
+                        {
+                            (int first, int last) = VectorMath.ConvolutionRange(kx, Stride, Padding, InputShape.Width, output.Width);
+                            if (first > last) continue;
+
+                            Quad weight = weights[WeightIndex(f, c, ky, kx)];
+                            for (int oy = firstRow; oy <= lastRow; oy++)
+                            {
+                                int iy = (oy * Stride) - Padding + ky;
+                                int target = output.Index(f, oy, first), source = InputShape.Index(c, iy, (first * Stride) - Padding + kx);
+                                if (Stride == 1)
+                                {
+                                    VectorMath.Axpy(weight, input.AsSpan(source, last - first + 1), sums.AsSpan(target, last - first + 1));
+                                    continue;
+                                }
+
+                                for (int ox = first; ox <= last; ox++, source += Stride) sums[target++] += input[source] * weight;
+                            }
+                        }
                     }
                 }
             }
@@ -118,57 +145,81 @@ namespace ANN.Net.Convolutional
 
             Quad[] gradient = activation.Backpropagate(outputGradient);
             Shape output = OutputShape;
+            int positions = output.Height * output.Width;
+            Quad[] weights = Weights.Values;
             var inputGradient = new Quad[InputShape.Size];
-            var weightGradients = new Quad[Weights.Values.Length];
-            var biasGradients = new Quad[output.Channels];
+            Quad[] weightGradients = WeightGradients();
 
             for (int f = 0; f < output.Channels; f++)
             {
-                for (int oy = 0; oy < output.Height; oy++)
+                for (int c = 0; c < InputShape.Channels; c++)
                 {
-                    for (int ox = 0; ox < output.Width; ox++)
+                    for (int ky = 0; ky < KernelHeight; ky++)
                     {
-                        Quad delta = gradient[output.Index(f, oy, ox)];
-                        biasGradients[f] += delta;
-
-                        ForEachInput(oy, ox, (c, iy, ix, ky, kx) =>
+                        (int firstRow, int lastRow) = VectorMath.ConvolutionRange(ky, Stride, Padding, InputShape.Height, output.Height);
+                        for (int kx = 0; kx < KernelWidth; kx++)
                         {
-                            int inputIndex = InputShape.Index(c, iy, ix);
                             int weightIndex = WeightIndex(f, c, ky, kx);
-                            weightGradients[weightIndex] += delta * lastInput[inputIndex];
-                            inputGradient[inputIndex] += delta * Weights.Values[weightIndex];
-                        });
+                            (int first, int last) = VectorMath.ConvolutionRange(kx, Stride, Padding, InputShape.Width, output.Width);
+                            if (first > last)
+                            {
+                                // a kernel column that only ever covers padding
+                                weightGradients[weightIndex] = 0;
+                                continue;
+                            }
+
+                            // the weight gradient adds its products in output order, as when every output is visited in turn
+                            Quad weight = weights[weightIndex];
+                            Quad weightGradient = 0;
+                            for (int oy = firstRow; oy <= lastRow; oy++)
+                            {
+                                int iy = (oy * Stride) - Padding + ky;
+                                int at = output.Index(f, oy, first), source = InputShape.Index(c, iy, (first * Stride) - Padding + kx);
+                                if (Stride == 1)
+                                {
+                                    int count = last - first + 1;
+                                    for (int i = 0; i < count; i++) weightGradient += gradient[at + i] * lastInput[source + i];
+                                    VectorMath.Axpy(weight, gradient.AsSpan(at, count), inputGradient.AsSpan(source, count));
+                                    continue;
+                                }
+
+                                for (int ox = first; ox <= last; ox++, at++, source += Stride)
+                                {
+                                    weightGradient += gradient[at] * lastInput[source];
+                                    inputGradient[source] += gradient[at] * weight;
+                                }
+                            }
+
+                            weightGradients[weightIndex] = weightGradient;
+                        }
                     }
                 }
+            }
+
+            if (Biases != null)
+            {
+                Quad[] biasGradients = BiasGradients();
+                for (int f = 0; f < output.Channels; f++)
+                {
+                    Quad sum = 0;
+                    for (int i = f * positions; i < (f + 1) * positions; i++) sum += gradient[i];
+                    biasGradients[f] = sum;
+                }
+
+                Biases.Update(biasGradients);
             }
 
             Weights.Update(weightGradients);
-            Biases?.Update(biasGradients);
             return inputGradient;
         }
 
+        private Quad[] weightGradientBuffer, biasGradientBuffer;
+
         /// <summary>
-        /// Calls <paramref name="action"/> for every input value under the kernel at the output position; positions in
-        /// the zero padding are skipped since they add nothing
+        /// Gradient arrays kept from one image to the next; every value is written before it is read
         /// </summary>
-        private void ForEachInput(int outputRow, int outputColumn, Action<int, int, int, int, int> action)
-        {
-            for (int c = 0; c < InputShape.Channels; c++)
-            {
-                for (int ky = 0; ky < KernelHeight; ky++)
-                {
-                    int iy = (outputRow * Stride) - Padding + ky;
-                    if (iy < 0 || iy >= InputShape.Height) continue;
+        private Quad[] WeightGradients() => weightGradientBuffer ??= new Quad[Weights.Values.Length];
 
-                    for (int kx = 0; kx < KernelWidth; kx++)
-                    {
-                        int ix = (outputColumn * Stride) - Padding + kx;
-                        if (ix < 0 || ix >= InputShape.Width) continue;
-
-                        action(c, iy, ix, ky, kx);
-                    }
-                }
-            }
-        }
+        private Quad[] BiasGradients() => biasGradientBuffer ??= new Quad[OutputShape.Channels];
     }
 }

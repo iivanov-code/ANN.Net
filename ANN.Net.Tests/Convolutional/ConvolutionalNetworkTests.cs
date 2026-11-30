@@ -106,6 +106,23 @@ namespace ANN.Net.Tests.Convolutional
             AssertParameterGradients(layer, layer.Biases, optimizers, random);
         }
 
+        [Fact]
+        public void Convolution_KernelPositionsThatOnlyCoverPadding_GetNoGradient()
+        {
+            // a 3 x 3 kernel with padding 1 over a single column: its left and right columns never meet an input value. The
+            // gradients are checked over several steps, since the layer keeps its gradient arrays between images
+            var random = new Random(9);
+            var optimizers = new List<LearningRateOptimizer>();
+            var layer = new ConvolutionLayer(new Shape(2, 4, 1), 2, 3, 3, 2, 1, ActivationTypes.HyperbolicTangens, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers);
+
+            for (int step = 0; step < 3; step++)
+            {
+                foreach (LearningRateOptimizer optimizer in optimizers) optimizer.LearningRate = 0;
+                AssertInputGradient(layer, random);
+                AssertParameterGradients(layer, layer.Weights, optimizers, random);
+            }
+        }
+
         [Theory]
         [InlineData(PoolingType.Max, 2, 2)]
         [InlineData(PoolingType.Max, 3, 1)]
