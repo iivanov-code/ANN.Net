@@ -13,17 +13,22 @@ namespace ANN.Net.Optimizers
     {
         private Quad vHat = 0;
 
+        private readonly BiasCorrection correction1, correction2;
+
         public AmsGrad(float beta1 = 0.9F, float beta2 = 0.999F)
              : base(beta1, beta2)
-        { }
+        {
+            correction1 = BiasCorrection.For(this.beta1);
+            correction2 = BiasCorrection.For(this.beta2);
+        }
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
             m = (beta1 * m) + ((1 - beta1) * gradient);
             v = (beta2 * v) + ((1 - beta2) * gradient * gradient);
             vHat = Max(v, vHat);
-            Quad mCorrected = m / (1 - (Quad)Pow(beta1, t));
-            Quad vCorrected = vHat / (1 - (Quad)Pow(beta2, t));
+            Quad mCorrected = m / correction1.Of(t);
+            Quad vCorrected = vHat / correction2.Of(t);
             t++;
             return weight - (LearningRate * mCorrected / ((Quad)Sqrt(vCorrected) + Epsilon));
         }

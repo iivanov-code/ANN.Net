@@ -12,18 +12,23 @@ namespace ANN.Net.Optimizers
     /// </summary>
     internal sealed class Nadam : Optimizer, IOptimizer
     {
+        private readonly BiasCorrection correction1, correction2;
+
         public Nadam(float beta1 = 0.9F, float beta2 = 0.999F)
              : base(beta1, beta2)
-        { }
+        {
+            correction1 = BiasCorrection.For(this.beta1);
+            correction2 = BiasCorrection.For(this.beta2);
+        }
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
             m = (beta1 * m) + ((1 - beta1) * gradient);
             v = (beta2 * v) + ((1 - beta2) * gradient * gradient);
-            Quad correction = 1 - (Quad)Pow(beta1, t);
-            Quad nextCorrection = 1 - (Quad)Pow(beta1, t + 1);
+            Quad correction = correction1.Of(t);
+            Quad nextCorrection = correction1.Of(t + 1);
             Quad mHat = (beta1 * m / nextCorrection) + ((1 - beta1) * gradient / correction);
-            Quad vHat = v / (1 - (Quad)Pow(beta2, t));
+            Quad vHat = v / correction2.Of(t);
             t++;
             return weight - (LearningRate * mHat / ((Quad)Sqrt(vHat) + Epsilon));
         }

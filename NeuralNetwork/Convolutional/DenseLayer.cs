@@ -55,6 +55,12 @@ namespace ANN.Net.Convolutional
 
         public Parameters Biases { get; }
 
+        /// <summary>
+        /// Weight gradients kept between images; every value is written before it is read
+        /// </summary>
+        [NonSerialized]
+        private Quad[] weightGradientBuffer;
+
         public Quad[] Propagate(Quad[] input)
         {
             lastInput = input;
@@ -77,7 +83,7 @@ namespace ANN.Net.Convolutional
             Quad[] gradient = activation.Backpropagate(outputGradient);
             int inputs = InputShape.Size, outputs = OutputShape.Size;
             var inputGradient = new Quad[inputs];
-            var weightGradients = new Quad[Weights.Values.Length];
+            Quad[] weightGradients = weightGradientBuffer ??= new Quad[Weights.Values.Length];
 
             for (int i = 0; i < inputs; i++)
             {

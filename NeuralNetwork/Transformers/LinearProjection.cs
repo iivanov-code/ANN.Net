@@ -22,6 +22,9 @@ namespace ANN.Net.Transformers
         private readonly ArrayOptimizer biasOptimizer;
         private Quad[][] lastInputs;
 
+        [NonSerialized]
+        private Quad[] weightGradientBuffer;
+
         public LinearProjection(int inputsCount,
                                 int outputsCount,
                                 OptimizerTypes optimizerType,
@@ -118,7 +121,9 @@ namespace ANN.Net.Transformers
             int outputsCount = this.OutputsCount;
 
             Span<Quad> weights = this.WeightSpan;
-            var weightGradients = new Quad[inputsCount * outputsCount];
+            // kept between calls; the gradients of all positions are added up in it
+            Quad[] weightGradients = this.weightGradientBuffer ??= new Quad[inputsCount * outputsCount];
+            Array.Clear(weightGradients);
             Quad[] biasGradients = new Quad[outputsCount];
             Quad[][] inputGradients = TransformerUtils.CreateSequence(this.lastInputs.Length, inputsCount);
 
