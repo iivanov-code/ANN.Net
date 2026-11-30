@@ -4,6 +4,7 @@ using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Optimizers;
 using ANN.Net.Transformers;
 using ANN.Net.Optimizers;
+using ANN.Net.Utils;
 
 namespace ANN.Net.Convolutional
 {
@@ -58,17 +59,12 @@ namespace ANN.Net.Convolutional
         {
             lastInput = input;
             int inputs = InputShape.Size, outputs = OutputShape.Size;
-            var sums = new Quad[outputs];
+            var sums = (Quad[])Biases.Values.Clone();
 
-            for (int j = 0; j < outputs; j++)
+            // row by row: every sum still starts with its bias and adds its products in input order
+            for (int i = 0; i < inputs; i++)
             {
-                Quad sum = Biases.Values[j];
-                for (int i = 0; i < inputs; i++)
-                {
-                    sum += input[i] * Weights.Values[(i * outputs) + j];
-                }
-
-                sums[j] = sum;
+                VectorMath.Axpy(input[i], Weights.Values.AsSpan(i * outputs, outputs), sums);
             }
 
             return activation.Apply(sums);

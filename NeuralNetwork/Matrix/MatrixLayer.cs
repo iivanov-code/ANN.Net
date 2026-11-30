@@ -175,17 +175,18 @@ namespace ANN.Net.Matrix
 
         public Quad[] Propagate(Quad[] input)
         {
+            // row by row: every sum still adds its products in input order, then the bias, as a neuron does
             var pre = new Quad[Outputs];
             var values = new Quad[Outputs];
+            for (int i = 0; i < Inputs; i++)
+            {
+                VectorMath.Axpy(input[i], Weights.AsSpan(i * Outputs, Outputs), pre);
+            }
+
             for (int j = 0; j < Outputs; j++)
             {
-                Quad sum = 0;
-                for (int i = 0; i < Inputs; i++)
-                {
-                    sum += input[i] * Weights[(i * Outputs) + j];
-                }
-
-                if (Bias != null) sum += 1 * Bias[j];
+                Quad sum = pre[j];
+                if (Bias != null) sum += Bias[j];
 
                 pre[j] = sum;
                 Quad value = sum;

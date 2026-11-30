@@ -4,6 +4,7 @@ using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Optimizers;
 using ANN.Net.Optimizers;
+using ANN.Net.Utils;
 
 namespace ANN.Net.Transformers
 {
@@ -68,6 +69,11 @@ namespace ANN.Net.Transformers
 
         public Quad[] Biases => this.biases;
 
+        /// <summary>
+        /// The weights as one row-major span: row i holds the weights from input i
+        /// </summary>
+        private Span<Quad> WeightSpan => System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref this.weights[0, 0], this.weights.Length);
+
         public Quad[][] Propagate(Quad[][] inputs)
         {
             if (inputs == null) throw new ArgumentNullException(nameof(inputs));
@@ -82,16 +88,12 @@ namespace ANN.Net.Transformers
                 if (input.Length != inputsCount)
                     throw new ArgumentException($"Expected vectors of size {inputsCount} but found {input.Length}", nameof(inputs));
 
-                Quad[] output = new Quad[outputsCount];
-                for (int j = 0; j < outputsCount; j++)
+                // row by row: every sum still starts with its bias and adds its products in input order
+                Quad[] output = (Quad[])this.biases.Clone();
+                Span<Quad> weights = this.WeightSpan;
+                for (int i = 0; i < inputsCount; i++)
                 {
-                    Quad sum = this.biases[j];
-                    for (int i = 0; i < inputsCount; i++)
-                    {
-                        sum += input[i] * this.weights[i, j];
-                    }
-
-                    output[j] = sum;
+                    VectorMath.Axpy(input[i], weights.Slice(i * outputsCount, outputsCount), output);
                 }
 
                 outputs[t] = output;
@@ -115,7 +117,8 @@ namespace ANN.Net.Transformers
             int inputsCount = this.InputsCount;
             int outputsCount = this.OutputsCount;
 
-            Quad[,] weightGradients = new Quad[inputsCount, outputsCount];
+            Span<Quad> weights = this.WeightSpan;
+            var weightGradients = new Quad[inputsCount * outputsCount];
             Quad[] biasGradients = new Quad[outputsCount];
             Quad[][] inputGradients = TransformerUtils.CreateSequence(this.lastInputs.Length, inputsCount);
 
@@ -128,25 +131,23 @@ namespace ANN.Net.Transformers
                 Quad[] input = this.lastInputs[t];
                 Quad[] inputGradient = inputGradients[t];
 
-                for (int j = 0; j < outputsCount; j++)
-                {
-                    Quad gradient = outputGradient[j];
-                    biasGradients[j] += gradient;
+                for (int j = 0; j < outputsCount; j++) biasGradients[j] += outputGradient[j];
 
-                    for (int i = 0; i < inputsCount; i++)
-                    {
-                        inputGradient[i] += gradient * this.weights[i, j];
-                        weightGradients[i, j] += input[i] * gradient;
-                    }
+                // row by row; every input gradient still adds its products in output order
+                for (int i = 0; i < inputsCount; i++)
+                {
+                    ReadOnlySpan<Quad> row = weights.Slice(i * outputsCount, outputsCount);
+                    Quad sum = 0;
+                    for (int j = 0; j < outputsCount; j++) sum += outputGradient[j] * row[j];
+                    inputGradient[i] = sum;
+
+                    VectorMath.Axpy(input[i], outputGradient, weightGradients.AsSpan(i * outputsCount, outputsCount));
                 }
             }
 
-            for (int i = 0; i < inputsCount; i++)
+            for (int i = 0; i < weightGradients.Length; i++)
             {
-                for (int j = 0; j < outputsCount; j++)
-                {
-                    this.weights[i, j] = this.weightOptimizer.Calculate((i * outputsCount) + j, weightGradients[i, j], this.weights[i, j]);
-                }
+                weights[i] = this.weightOptimizer.Calculate(i, weightGradients[i], weights[i]);
             }
 
             for (int j = 0; j < outputsCount; j++)
