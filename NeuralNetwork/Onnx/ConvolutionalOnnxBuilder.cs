@@ -7,8 +7,8 @@ namespace ANN.Net.Onnx
 {
     /// <summary>
     /// ONNX graph of a convolutional network: the flat input is reshaped to [batch, channels, height, width], then
-    /// Conv, BatchNormalization, MaxPool / AveragePool / GlobalAveragePool, residual Add, Flatten and MatMul + Add with
-    /// their activations follow, and Softmax for soft-max outputs. Batch normalization uses its running averages, so the
+    /// Conv, ConvTranspose, BatchNormalization, MaxPool / AveragePool / GlobalAveragePool, residual Add, Reshape, Flatten
+    /// and MatMul + Add with their activations follow, and Softmax for soft-max outputs. Batch normalization uses its running averages, so the
     /// model computes what the network computes when it is not training
     /// </summary>
     internal sealed class ConvolutionalOnnxBuilder
@@ -34,6 +34,12 @@ namespace ANN.Net.Onnx
                 value = Emit(layer, value, ref flat);
             }
 
+            if (!flat)
+            {
+                // a network without a dense output layer gives the values of its last layer
+                value = graph.Node("Flatten", new[] { value }, OnnxGraph.IntAttribute("axis", 1));
+            }
+
             if (network.OutputApplySoftMax)
             {
                 value = graph.Node("Softmax", new[] { value }, OnnxGraph.IntAttribute("axis", 1));
@@ -52,7 +58,7 @@ namespace ANN.Net.Onnx
             switch (layer)
             {
                 case ConvolutionLayer convolution:
-                    value = Spatial(value, ref flat);
+                    value = Spatial(value, layer.InputShape, ref flat);
                     string weights = graph.WeightTensor("conv_weights", Floats(convolution.Weights), options.WeightPrecision, 0,
                                                        convolution.OutputShape.Channels, convolution.InputShape.Channels, convolution.KernelHeight, convolution.KernelWidth);
                     string[] inputs = convolution.Biases == null
@@ -66,8 +72,28 @@ namespace ANN.Net.Onnx
                     });
                     return OnnxActivations.Apply(graph, value, convolution.ActivationType);
 
+                case TransposedConvolutionLayer transposed:
+                    value = Spatial(value, layer.InputShape, ref flat);
+                    string transposedWeights = graph.WeightTensor("convt_weights", Floats(transposed.Weights), options.WeightPrecision, 0,
+                                                                  transposed.InputShape.Channels, transposed.OutputShape.Channels, transposed.KernelHeight, transposed.KernelWidth);
+                    string[] transposedInputs = transposed.Biases == null
+                        ? new[] { value, transposedWeights }
+                        : new[] { value, transposedWeights, graph.FloatTensor("convt_biases", Floats(transposed.Biases), transposed.OutputShape.Channels) };
+                    value = graph.Node("ConvTranspose", transposedInputs, w =>
+                    {
+                        OnnxGraph.IntsAttribute("kernel_shape", transposed.KernelHeight, transposed.KernelWidth)(w);
+                        OnnxGraph.IntsAttribute("strides", transposed.Stride, transposed.Stride)(w);
+                        OnnxGraph.IntsAttribute("pads", transposed.Padding, transposed.Padding, transposed.Padding, transposed.Padding)(w);
+                        OnnxGraph.IntsAttribute("output_padding", transposed.OutputPadding, transposed.OutputPadding)(w);
+                    });
+                    return OnnxActivations.Apply(graph, value, transposed.ActivationType);
+
+                case ReshapeLayer reshape:
+                    flat = false;
+                    return Reshape(value, reshape.OutputShape);
+
                 case PoolingLayer pooling:
-                    value = Spatial(value, ref flat);
+                    value = Spatial(value, layer.InputShape, ref flat);
                     return graph.Node(pooling.Type == PoolingType.Max ? "MaxPool" : "AveragePool", new[] { value }, w =>
                     {
                         OnnxGraph.IntsAttribute("kernel_shape", pooling.Size, pooling.Size)(w);
@@ -76,7 +102,7 @@ namespace ANN.Net.Onnx
                     });
 
                 case BatchNormalizationLayer normalization:
-                    value = Spatial(value, ref flat);
+                    value = Spatial(value, layer.InputShape, ref flat);
                     int channels = normalization.InputShape.Channels;
                     value = graph.Node("BatchNormalization", new[]
                     {
@@ -89,11 +115,11 @@ namespace ANN.Net.Onnx
                     return OnnxActivations.Apply(graph, value, normalization.ActivationType);
 
                 case GlobalAveragePoolingLayer:
-                    value = Spatial(value, ref flat);
+                    value = Spatial(value, layer.InputShape, ref flat);
                     return graph.Node("GlobalAveragePool", new[] { value });
 
                 case ResidualBlockLayer residual:
-                    value = Spatial(value, ref flat);
+                    value = Spatial(value, layer.InputShape, ref flat);
                     string main = value, shortcut = value;
                     foreach (IConvolutionalLayer inner in residual.Main) main = Emit(inner, main, ref flat);
                     foreach (IConvolutionalLayer inner in residual.Shortcut) shortcut = Emit(inner, shortcut, ref flat);
@@ -119,13 +145,18 @@ namespace ANN.Net.Onnx
         /// <summary>
         /// Turns the flat input into [batch, channels, height, width] the first time a spatial layer needs it
         /// </summary>
-        private string Spatial(string value, ref bool flat)
+        private string Spatial(string value, Shape shape, ref bool flat)
         {
             if (!flat) return value;
 
             flat = false;
-            string shape = graph.Int64Tensor("image_shape", new long[] { 0, network.InputChannels, network.InputHeight, network.InputWidth }, 4);
-            return graph.Node("Reshape", new[] { value, shape });
+            return Reshape(value, shape);
+        }
+
+        private string Reshape(string value, Shape shape)
+        {
+            string dims = graph.Int64Tensor("image_shape", new long[] { 0, shape.Channels, shape.Height, shape.Width }, 4);
+            return graph.Node("Reshape", new[] { value, dims });
         }
 
         private static float[] Floats(Parameters parameters) => parameters.Values.Select(x => (float)x).ToArray();

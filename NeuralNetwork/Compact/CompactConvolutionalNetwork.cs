@@ -95,6 +95,7 @@ namespace ANN.Net.Compact
                     4 => GlobalAverage.Read(reader),
                     5 => Residual.Read(reader, precision, inputSize, depth),
                     6 => Dense.Read(reader, precision),
+                    7 => TransposedConvolution.Read(reader, precision),
                     _ => throw new InvalidDataException($"Unknown operation {kind}")
                 };
 
@@ -206,6 +207,14 @@ namespace ANN.Net.Compact
 
                     case BatchNormalizationLayer normalization:
                         operations.Add(new ScaleShift(normalization));
+                        break;
+
+                    case TransposedConvolutionLayer transposed:
+                        operations.Add(new TransposedConvolution(transposed));
+                        break;
+
+                    case ReshapeLayer:
+                        // the values stay as they are; the next operation reads them with its own shape
                         break;
 
                     case PoolingLayer pooling:
@@ -510,6 +519,151 @@ namespace ANN.Net.Compact
                         }
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Transposed convolution as one matrix product per input position: the input channels at that position times
+        /// the weights [channel, filter · kernel] give the filters' kernels to add to the output around it
+        /// </summary>
+        private sealed class TransposedConvolution : IOperation
+        {
+            [ThreadStatic]
+            private static float[] buffer;
+
+            private readonly Shape input, output;
+            private readonly int kernelHeight, kernelWidth, stride, padding, outputPadding;
+            private readonly float[] bias;
+            private readonly CompactActivation activation;
+            private float[] pending;
+            private WeightMatrix weights;
+
+            public TransposedConvolution(TransposedConvolutionLayer layer)
+            {
+                input = layer.InputShape;
+                output = layer.OutputShape;
+                kernelHeight = layer.KernelHeight;
+                kernelWidth = layer.KernelWidth;
+                stride = layer.Stride;
+                padding = layer.Padding;
+                outputPadding = layer.OutputPadding;
+                bias = Floats(layer.Biases);
+                activation = Function(layer.ActivationType);
+                pending = Floats(layer.Weights);
+            }
+
+            private TransposedConvolution(Shape input, Shape output, int kernelHeight, int kernelWidth, int stride, int padding, int outputPadding,
+                                          float[] bias, ActivationTypes activationType, WeightMatrix weights)
+            {
+                this.input = input;
+                this.output = output;
+                this.kernelHeight = kernelHeight;
+                this.kernelWidth = kernelWidth;
+                this.stride = stride;
+                this.padding = padding;
+                this.outputPadding = outputPadding;
+                this.bias = bias;
+                activation = Function(activationType);
+                this.weights = weights;
+            }
+
+            public int InputSize => input.Size;
+
+            public int OutputSize => output.Size;
+
+            public void Write(BinaryWriter writer)
+            {
+                writer.Write((byte)7);
+                WriteShape(writer, input);
+                WriteShape(writer, output);
+                writer.Write(kernelHeight);
+                writer.Write(kernelWidth);
+                writer.Write(stride);
+                writer.Write(padding);
+                writer.Write(outputPadding);
+                writer.WriteArray(bias);
+                writer.Write((int)activation.Type);
+                weights.Write(writer);
+            }
+
+            public static TransposedConvolution Read(BinaryReader reader, WeightPrecision precision)
+            {
+                Shape input = ReadShape(reader), output = ReadShape(reader);
+                int kernelHeight = reader.ReadInt32(), kernelWidth = reader.ReadInt32(), stride = reader.ReadInt32();
+                int padding = reader.ReadInt32(), outputPadding = reader.ReadInt32();
+                float[] bias = reader.ReadArray<float>(true);
+                ActivationTypes activation = reader.ReadActivation();
+                WeightMatrix weights = WeightMatrix.Read(reader);
+
+                CompactIO.Require(kernelHeight > 0 && kernelWidth > 0 && stride > 0 && padding >= 0 && outputPadding >= 0 && outputPadding < stride,
+                                  "Invalid transposed convolution");
+                CompactIO.Require(output.Height == ((input.Height - 1) * stride) - (2 * padding) + kernelHeight + outputPadding
+                                  && output.Width == ((input.Width - 1) * stride) - (2 * padding) + kernelWidth + outputPadding,
+                                  "The transposed convolution output does not fit its input");
+                CompactIO.Require(weights.Rows == input.Channels && weights.Columns == output.Channels * kernelHeight * kernelWidth && weights.Precision == precision,
+                                  "The transposed convolution weights do not fit its kernel");
+                CompactIO.Require(bias == null || bias.Length == output.Channels, "The transposed convolution needs one bias per filter");
+                return new TransposedConvolution(input, output, kernelHeight, kernelWidth, stride, padding, outputPadding, bias, activation, weights);
+            }
+
+            public IEnumerable<float[]> Weights => new[] { pending };
+
+            public void Seal(float threshold, WeightPrecision precision)
+            {
+                weights = WeightMatrix.Create(Pruned(pending, threshold), input.Channels, output.Channels * kernelHeight * kernelWidth, precision, owned: true);
+                pending = null;
+            }
+
+            public long ParameterCount => weights.StoredValues + (bias?.Length ?? 0);
+
+            public long SizeInBytes => weights.SizeInBytes + (4L * (bias?.Length ?? 0));
+
+            public int Count => 1;
+
+            public float[] Run(float[] values, bool parallel)
+            {
+                int channels = input.Channels, positions = input.Height * input.Width;
+                int filters = output.Channels, kernel = kernelHeight * kernelWidth, outputPositions = output.Height * output.Width;
+                var result = new float[output.Size];
+                if (bias != null)
+                {
+                    for (int f = 0; f < filters; f++) Array.Fill(result, bias[f], f * outputPositions, outputPositions);
+                }
+
+                int needed = channels + (filters * kernel);
+                if (buffer == null || buffer.Length < needed) buffer = new float[needed];
+                Span<float> column = buffer.AsSpan(0, channels);
+                Span<float> kernels = buffer.AsSpan(channels, filters * kernel);
+
+                for (int iy = 0; iy < input.Height; iy++)
+                {
+                    for (int ix = 0; ix < input.Width; ix++)
+                    {
+                        int position = (iy * input.Width) + ix;
+                        for (int c = 0; c < channels; c++) column[c] = values[(c * positions) + position];
+
+                        kernels.Clear();
+                        weights.MultiplyAdd(column, kernels);
+
+                        for (int ky = 0; ky < kernelHeight; ky++)
+                        {
+                            int oy = (iy * stride) - padding + ky;
+                            if (oy < 0 || oy >= output.Height) continue;
+
+                            for (int kx = 0; kx < kernelWidth; kx++)
+                            {
+                                int ox = (ix * stride) - padding + kx;
+                                if (ox < 0 || ox >= output.Width) continue;
+
+                                int target = (oy * output.Width) + ox, source = (ky * kernelWidth) + kx;
+                                for (int f = 0; f < filters; f++) result[(f * outputPositions) + target] += kernels[(f * kernel) + source];
+                            }
+                        }
+                    }
+                }
+
+                Activate(activation, result);
+                return result;
             }
         }
 

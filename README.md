@@ -351,8 +351,8 @@ each activation through a matrix network, its saved copy, its compact form and i
 
 ## Convolutional networks
 
-`NetworkFactory.BuildConvolutional` builds a convolutional network from convolution, pooling and dense layers,
-followed by a dense output layer. An image goes in as a flat array of channels × height × width values in channel,
+`NetworkFactory.BuildConvolutional` builds a convolutional network from convolution, pooling, transposed convolution
+and dense layers, followed by a dense output layer (or none, see the decoders below). An image goes in as a flat array of channels × height × width values in channel,
 row, column order (as in NCHW).
 
 ```csharp
@@ -386,7 +386,9 @@ Quad loss = cnn.Backpropagate(oneHotTarget);       // trains on that image
 - **Convolution layers** take a number of filters, a kernel size (`KernelSize`, or `KernelHeight` and `KernelWidth`),
   a stride, zero padding (smaller than the kernel) and an activation.
 - **Pooling layers** take the max or the average over `Size` × `Size` windows, with a stride that defaults to `Size`.
-- **Dense layers** flatten their input and may only be followed by other dense layers.
+- **Dense layers** flatten their input and may only be followed by other dense layers, unless a **reshape layer**
+  (`ReshapeLayerSettings(channels, height, width)`) turns their values into an image again.
+- **Transposed convolution layers** enlarge an image (see below).
 - **Batch normalization layers** normalize every channel and apply an activation. While `cnn.Training` is true
   (the default) they use the statistics of the current image and update running averages; set it to false for
   inference, which then uses the running averages, as an ONNX export does.
@@ -424,7 +426,45 @@ reproducible.
 
 Every weight and bias array has an optimizer of `OptimizerType`, as in the transformer. Convolutional networks can be
 saved and loaded like the other networks (`Save`, `ANNetwork.Load`, `NetworkSerializer`) and exported to ONNX
-(`OnnxExporter`), where they become `Conv`, `MaxPool` / `AveragePool`, `Flatten`, `MatMul` and `Softmax` operators.
+(`OnnxExporter`), where they become `Conv`, `ConvTranspose`, `MaxPool` / `AveragePool`, `Reshape`, `Flatten`,
+`MatMul` and `Softmax` operators.
+
+### Transposed convolutions and image decoders
+
+A transposed convolution (`TransposedConvolutionLayerSettings`, PyTorch's `ConvTranspose2d`) enlarges an image:
+every input value adds its kernel, scaled by the value, to the output, at positions `Stride` apart. The output is
+(input − 1) · stride − 2 · padding + kernel + output padding high and wide, so kernel 4, stride 2 and padding 1 double
+the size, and `OutputPadding` (smaller than the stride) reaches the sizes a stride skips. Its weights are in input
+channel, filter, kernel row, kernel column order, as in ONNX, so it is exactly the transpose of a convolution with
+the same weights, which the tests check.
+
+With `OutputDimension = 0` the network has no dense output layer and the values of its last layer are the outputs,
+so a decoder ends with an image. A decoder from 16 latent values to a 28 × 28 image:
+
+```csharp
+IConvolutionalNetwork decoder = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+{
+    InputChannels = 16, InputHeight = 1, InputWidth = 1,       // the latent vector
+    Layers =
+    {
+        new DenseLayerSettings { NeuronsCount = 32 * 7 * 7, ActivationType = ActivationTypes.RELU },
+        new ReshapeLayerSettings(32, 7, 7),
+        new TransposedConvolutionLayerSettings { Filters = 16, KernelSize = 4, Stride = 2, Padding = 1 },   // 14 × 14
+        new TransposedConvolutionLayerSettings { Filters = 1, KernelSize = 4, Stride = 2, Padding = 1,
+                                                 ActivationType = ActivationTypes.Sigmoid },                // 28 × 28
+    },
+    OutputDimension = 0,                                       // the 784 values of the last layer
+    OptimizerType = OptimizerTypes.Adam,
+});
+```
+
+Such a decoder (or a convolutional encoder with a dense output layer of 2 · d values) can be the decoder of a
+variational autoencoder. Transposed convolutions train in batches on all processors, save and load, compact (with
+16-bit and 8-bit weights) and export to ONNX like the other layers. The tests check the known results, the output
+sizes, the adjoint of a convolution, the gradients against finite differences, that a decoder learns four 8 × 8
+images from latent codes, that batch training does not depend on the number of threads, that saved, compacted and
+exported decoders compute the same values, and that a VAE with a convolutional encoder and decoder learns 14 images
+of bars (mean squared reconstruction error below 0.005, from 0.25).
 
 ### 1-D convolution in layered networks
 
@@ -832,9 +872,10 @@ network.Propagate(image);
 network.Backpropagate(image.Concat(oneHotLabel).ToArray());
 ```
 
-The nested network trains one sample at a time, and there are no transposed convolutions yet, so a convolutional
-network can be the encoder but the decoder is dense. The tests check the sampler's distribution, its divergence and
-its gradients against finite differences, and that a VAE learns data on a curve: reconstructions within a mean
+The nested network trains one sample at a time. Convolutional networks can be the encoder and, with transposed
+convolutions and `OutputDimension = 0`, the decoder (see "Transposed convolutions and image decoders").
+
+The tests check the sampler's distribution, its divergence and its gradients against finite differences, and that a VAE learns data on a curve: reconstructions within a mean
 squared error of 0.003, latent means centred on 0, generated samples about 600 times closer to the curve than
 random vectors (the test asks for 5), and a larger β giving a smaller divergence.
 

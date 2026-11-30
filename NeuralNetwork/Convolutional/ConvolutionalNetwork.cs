@@ -12,7 +12,8 @@ using ANN.Net.Optimizers;
 namespace ANN.Net.Convolutional
 {
     /// <summary>
-    /// Convolutional network: convolution, pooling and dense layers followed by a dense output layer. Like the
+    /// Convolutional network: convolution, pooling, transposed convolution and dense layers, usually followed by a dense
+    /// output layer. Like the
     /// transformer it works on whole arrays, and every weight and bias array has an optimizer that is applied as soon as its
     /// gradient is known
     /// </summary>
@@ -28,8 +29,8 @@ namespace ANN.Net.Convolutional
             ArgumentNullException.ThrowIfNull(settings);
             if (settings.InputChannels < 1 || settings.InputHeight < 1 || settings.InputWidth < 1)
                 throw new ArgumentException("The input needs at least one channel, row and column", nameof(settings));
-            if (settings.OutputDimension < 1)
-                throw new ArgumentException("The network needs at least one output", nameof(settings));
+            if (settings.OutputDimension < 0)
+                throw new ArgumentException("The output dimension must not be negative", nameof(settings));
 
             Settings = settings;
             Optimizers = new List<LearningRateOptimizer>();
@@ -45,32 +46,44 @@ namespace ANN.Net.Convolutional
                 switch (layerSettings)
                 {
                     case ConvolutionLayerSettings convolution:
-                        if (dense) throw new ArgumentException("Convolution layers must come before dense layers", nameof(settings));
+                        if (dense) throw new ArgumentException("Convolution layers must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new ConvolutionLayer(shape, convolution.Filters, convolution.KernelHeight, convolution.KernelWidth, convolution.Stride,
                                                      convolution.Padding, convolution.ActivationType, settings.OptimizerType, settings.InitializationType, Optimizers,
                                                      convolution.UseBias);
                         break;
 
                     case PoolingLayerSettings pooling:
-                        if (dense) throw new ArgumentException("Pooling layers must come before dense layers", nameof(settings));
+                        if (dense) throw new ArgumentException("Pooling layers must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new PoolingLayer(shape, pooling.Type, pooling.Size, pooling.Stride == 0 ? pooling.Size : pooling.Stride, pooling.Padding);
                         break;
 
                     case BatchNormalizationLayerSettings normalization:
-                        if (dense) throw new ArgumentException("Batch normalization layers must come before dense layers", nameof(settings));
+                        if (dense) throw new ArgumentException("Batch normalization layers must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new BatchNormalizationLayer(shape, normalization.ActivationType, normalization.Momentum, normalization.Epsilon, mode,
                                                             settings.OptimizerType, Optimizers);
                         break;
 
                     case GlobalAveragePoolingLayerSettings:
-                        if (dense) throw new ArgumentException("Global average pooling must come before dense layers", nameof(settings));
+                        if (dense) throw new ArgumentException("Global average pooling must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new GlobalAveragePoolingLayer(shape);
                         break;
 
                     case ResidualBlockSettings residual:
-                        if (dense) throw new ArgumentException("Residual blocks must come before dense layers", nameof(settings));
+                        if (dense) throw new ArgumentException("Residual blocks must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new ResidualBlockLayer(shape, residual.Filters, residual.Stride, residual.ActivationType, mode,
                                                        settings.OptimizerType, settings.InitializationType, Optimizers);
+                        break;
+
+                    case TransposedConvolutionLayerSettings transposed:
+                        if (dense) throw new ArgumentException("Transposed convolutions after a dense layer need a reshape layer first", nameof(settings));
+                        layer = new TransposedConvolutionLayer(shape, transposed.Filters, transposed.KernelHeight, transposed.KernelWidth, transposed.Stride,
+                                                               transposed.Padding, transposed.OutputPadding, transposed.ActivationType, settings.OptimizerType,
+                                                               settings.InitializationType, Optimizers, transposed.UseBias);
+                        break;
+
+                    case ReshapeLayerSettings reshape:
+                        dense = false;
+                        layer = new ReshapeLayer(shape, new Shape(reshape.Channels, reshape.Height, reshape.Width));
                         break;
 
                     case DenseLayerSettings denseSettings:
@@ -86,10 +99,19 @@ namespace ANN.Net.Convolutional
                 shape = layer.OutputShape;
             }
 
-            ActivationTypes outputActivation = settings.OutputApplySoftMax ? ActivationTypes.Identity : settings.OutputActivationType;
-            layers.Add(new DenseLayer(shape, settings.OutputDimension, outputActivation, settings.OptimizerType, settings.InitializationType, Optimizers));
+            if (settings.OutputDimension > 0)
+            {
+                ActivationTypes outputActivation = settings.OutputApplySoftMax ? ActivationTypes.Identity : settings.OutputActivationType;
+                layers.Add(new DenseLayer(shape, settings.OutputDimension, outputActivation, settings.OptimizerType, settings.InitializationType, Optimizers));
+            }
+            else if (layers.Count == 0)
+            {
+                throw new ArgumentException("A network without an output layer needs at least one layer", nameof(settings));
+            }
+
             Layers = layers;
-            Errors = new Quad[settings.OutputDimension];
+            OutputDimension = layers[^1].OutputShape.Size;
+            Errors = new Quad[OutputDimension];
         }
 
         private ConvolutionalNetwork(ConvolutionalNetwork master, ReplicaContext context)
@@ -98,7 +120,8 @@ namespace ANN.Net.Convolutional
             mode = master.mode;
             Optimizers = new List<LearningRateOptimizer>();
             Layers = master.Layers.Select(x => x.Replicate(context)).ToList();
-            Errors = new Quad[Settings.OutputDimension];
+            OutputDimension = master.OutputDimension;
+            Errors = new Quad[OutputDimension];
         }
 
         private BatchTrainer<ConvolutionalNetwork> trainer;
@@ -140,7 +163,7 @@ namespace ANN.Net.Convolutional
         internal ConvolutionalNetworkSettings Settings { get; }
 
         /// <summary>
-        /// All layers including the dense output layer
+        /// All layers including the dense output layer, when there is one
         /// </summary>
         internal IReadOnlyList<IConvolutionalLayer> Layers { get; }
 
@@ -154,7 +177,10 @@ namespace ANN.Net.Convolutional
 
         public int InputWidth => Settings.InputWidth;
 
-        public int OutputDimension => Settings.OutputDimension;
+        /// <summary>
+        /// Number of outputs: the neurons of the output layer, or the values of the last layer without one
+        /// </summary>
+        public int OutputDimension { get; }
 
         public bool OutputApplySoftMax => Settings.OutputApplySoftMax;
 

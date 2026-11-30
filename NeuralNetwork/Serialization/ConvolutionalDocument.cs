@@ -25,7 +25,7 @@ namespace ANN.Net.Serialization
         public bool Training { get; set; } = true;
 
         /// <summary>
-        /// Every layer in order; the last one is the dense output layer
+        /// Every layer in order; the last one is the dense output layer unless <see cref="OutputDimension"/> is 0
         /// </summary>
         public List<ConvolutionalLayerDocument> Layers { get; set; } = new List<ConvolutionalLayerDocument>();
     }
@@ -37,7 +37,9 @@ namespace ANN.Net.Serialization
         Dense = 2,
         BatchNormalization = 3,
         GlobalAveragePooling = 4,
-        Residual = 5
+        Residual = 5,
+        TransposedConvolution = 6,
+        Reshape = 7
     }
 
     internal sealed class ConvolutionalLayerDocument
@@ -56,6 +58,16 @@ namespace ANN.Net.Serialization
         public int? Padding { get; set; }
 
         public bool? UseBias { get; set; }
+
+        // transposed convolution
+        public int? OutputPadding { get; set; }
+
+        // reshape
+        public int? Channels { get; set; }
+
+        public int? Height { get; set; }
+
+        public int? Width { get; set; }
 
         // convolution and pooling
         public int? Stride { get; set; }

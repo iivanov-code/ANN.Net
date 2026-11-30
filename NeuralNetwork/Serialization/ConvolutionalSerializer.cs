@@ -48,6 +48,31 @@ namespace ANN.Net.Serialization
                         Biases = convolution.Biases == null ? null : ToDocument(convolution.Biases)
                     };
 
+                case TransposedConvolutionLayer transposed:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.TransposedConvolution,
+                        Activation = transposed.ActivationType,
+                        Filters = transposed.OutputShape.Channels,
+                        KernelHeight = transposed.KernelHeight,
+                        KernelWidth = transposed.KernelWidth,
+                        Stride = transposed.Stride,
+                        Padding = transposed.Padding,
+                        OutputPadding = transposed.OutputPadding,
+                        UseBias = transposed.Biases != null,
+                        Weights = ToDocument(transposed.Weights),
+                        Biases = transposed.Biases == null ? null : ToDocument(transposed.Biases)
+                    };
+
+                case ReshapeLayer reshape:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.Reshape,
+                        Channels = reshape.OutputShape.Channels,
+                        Height = reshape.OutputShape.Height,
+                        Width = reshape.OutputShape.Width
+                    };
+
                 case PoolingLayer pooling:
                     return new ConvolutionalLayerDocument
                     {
@@ -113,7 +138,8 @@ namespace ANN.Net.Serialization
         {
             if (document == null) throw new InvalidDataException("The file holds no convolutional layers");
             List<ConvolutionalLayerDocument> layers = document.Layers ?? new List<ConvolutionalLayerDocument>();
-            if (layers.Count == 0 || layers[^1]?.Type != ConvolutionalLayerType.Dense)
+            bool outputLayer = document.OutputDimension > 0;
+            if (layers.Count == 0 || (outputLayer && layers[^1]?.Type != ConvolutionalLayerType.Dense))
                 throw new InvalidDataException("A convolutional network ends with its dense output layer");
 
             var settings = new ConvolutionalNetworkSettings
@@ -127,7 +153,7 @@ namespace ANN.Net.Serialization
                 OptimizerType = document.OptimizerType
             };
 
-            foreach (ConvolutionalLayerDocument layer in layers.Take(layers.Count - 1))
+            foreach (ConvolutionalLayerDocument layer in outputLayer ? layers.Take(layers.Count - 1) : layers)
             {
                 settings.Layers.Add(ToSettings(layer));
             }
@@ -156,6 +182,23 @@ namespace ANN.Net.Serialization
                         ActivationType = Required(layer.Activation, nameof(layer.Activation)),
                         UseBias = layer.UseBias ?? true
                     };
+
+                case ConvolutionalLayerType.TransposedConvolution:
+                    return new TransposedConvolutionLayerSettings
+                    {
+                        Filters = Required(layer.Filters, nameof(layer.Filters)),
+                        KernelHeight = Required(layer.KernelHeight, nameof(layer.KernelHeight)),
+                        KernelWidth = Required(layer.KernelWidth, nameof(layer.KernelWidth)),
+                        Stride = Required(layer.Stride, nameof(layer.Stride)),
+                        Padding = Required(layer.Padding, nameof(layer.Padding)),
+                        OutputPadding = layer.OutputPadding ?? 0,
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation)),
+                        UseBias = layer.UseBias ?? true
+                    };
+
+                case ConvolutionalLayerType.Reshape:
+                    return new ReshapeLayerSettings(Required(layer.Channels, nameof(layer.Channels)), Required(layer.Height, nameof(layer.Height)),
+                                                    Required(layer.Width, nameof(layer.Width)));
 
                 case ConvolutionalLayerType.Pooling:
                     return new PoolingLayerSettings
@@ -213,6 +256,11 @@ namespace ANN.Net.Serialization
                 case ConvolutionLayer convolution:
                     Restore(convolution.Weights, document.Weights, path);
                     if (convolution.Biases != null) Restore(convolution.Biases, document.Biases, path);
+                    break;
+
+                case TransposedConvolutionLayer transposed:
+                    Restore(transposed.Weights, document.Weights, path);
+                    if (transposed.Biases != null) Restore(transposed.Biases, document.Biases, path);
                     break;
 
                 case DenseLayer dense:

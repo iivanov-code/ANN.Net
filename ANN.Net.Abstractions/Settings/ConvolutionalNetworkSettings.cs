@@ -6,8 +6,10 @@ namespace ANN.Net.Abstractions.Settings
     /// <summary>
     /// Convolutional network for images of <see cref="InputChannels"/> x <see cref="InputHeight"/> x <see cref="InputWidth"/>
     /// values. Inputs are flat arrays in channel, row, column order (channel-major, as in NCHW). The layers run in order;
-    /// after the first dense layer only dense layers may follow. A dense output layer with
-    /// <see cref="OutputDimension"/> neurons always comes last
+    /// after a dense layer only dense layers may follow, unless a <see cref="ReshapeLayerSettings"/> turns the values into
+    /// an image again. A dense output layer with <see cref="OutputDimension"/> neurons comes last; with
+    /// <see cref="OutputDimension"/> 0 there is none and the values of the last layer are the outputs, for example the
+    /// image of a decoder made of <see cref="TransposedConvolutionLayerSettings"/>
     /// </summary>
     public class ConvolutionalNetworkSettings
     {
@@ -19,10 +21,14 @@ namespace ANN.Net.Abstractions.Settings
 
         public IList<ConvolutionalLayerSettings> Layers { get; set; } = new List<ConvolutionalLayerSettings>();
 
+        /// <summary>
+        /// Neurons of the dense output layer; 0 for no output layer, so that the last layer gives the outputs
+        /// </summary>
         public int OutputDimension { get; set; }
 
         /// <summary>
-        /// Activation of the output layer; ignored when <see cref="OutputApplySoftMax"/> is set
+        /// Activation of the output layer; ignored when <see cref="OutputApplySoftMax"/> is set, and without an output
+        /// layer, where the activation of the last layer applies
         /// </summary>
         public ActivationTypes OutputActivationType { get; set; } = ActivationTypes.Identity;
 
@@ -82,6 +88,80 @@ namespace ANN.Net.Abstractions.Settings
         /// Whether every filter has a bias; convolutions followed by batch normalization usually have none
         /// </summary>
         public bool UseBias { get; set; } = true;
+    }
+
+    /// <summary>
+    /// 2-D transposed convolution ("deconvolution"), which enlarges an image, as in the decoders of autoencoders and the
+    /// generators of GANs: every input value adds its kernel, scaled by the value, to the output, at positions
+    /// <see cref="Stride"/> apart. The output is (input - 1) · stride - 2 · padding + kernel + output padding high and
+    /// wide, as in PyTorch's ConvTranspose2d; for example kernel 4, stride 2 and padding 1 double the size. Its weights
+    /// are in input channel, filter, kernel row, kernel column order, so it computes the input gradient of a
+    /// convolution with the same weights, kernel, stride and padding
+    /// </summary>
+    public class TransposedConvolutionLayerSettings : ConvolutionalLayerSettings
+    {
+        /// <summary>
+        /// Channels of the output
+        /// </summary>
+        public int Filters { get; set; } = 1;
+
+        public int KernelHeight { get; set; } = 3;
+
+        public int KernelWidth { get; set; } = 3;
+
+        /// <summary>
+        /// Sets <see cref="KernelHeight"/> and <see cref="KernelWidth"/> to the same value
+        /// </summary>
+        public int KernelSize
+        {
+            set
+            {
+                KernelHeight = value;
+                KernelWidth = value;
+            }
+        }
+
+        public int Stride { get; set; } = 1;
+
+        /// <summary>
+        /// Rows and columns removed from every border of the output; smaller than the kernel
+        /// </summary>
+        public int Padding { get; set; }
+
+        /// <summary>
+        /// Rows and columns added at the bottom and right of the output, to reach sizes a stride above 1 skips; smaller
+        /// than the stride
+        /// </summary>
+        public int OutputPadding { get; set; }
+
+        public ActivationTypes ActivationType { get; set; } = ActivationTypes.RELU;
+
+        public bool UseBias { get; set; } = true;
+    }
+
+    /// <summary>
+    /// Gives the values of the previous layer the shape <see cref="Channels"/> x <see cref="Height"/> x <see cref="Width"/>
+    /// without changing them, for example to turn the output of a dense layer into an image for convolutions and
+    /// transposed convolutions. The previous layer must give exactly that many values
+    /// </summary>
+    public class ReshapeLayerSettings : ConvolutionalLayerSettings
+    {
+        public ReshapeLayerSettings()
+        {
+        }
+
+        public ReshapeLayerSettings(int channels, int height, int width)
+        {
+            Channels = channels;
+            Height = height;
+            Width = width;
+        }
+
+        public int Channels { get; set; }
+
+        public int Height { get; set; }
+
+        public int Width { get; set; }
     }
 
     /// <summary>
