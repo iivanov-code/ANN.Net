@@ -20,6 +20,22 @@ namespace ANN.Net.Serialization
         public List<NestedNodeDocument> Nodes { get; set; } = new List<NestedNodeDocument>();
 
         public List<uint> Outputs { get; set; } = new List<uint>();
+
+        /// <summary>
+        /// β of a variational autoencoder (<c>NetworkFactory.BuildVariationalAutoencoder</c>), which loads as one again;
+        /// absent for other nested networks
+        /// </summary>
+        public float? VariationalBeta { get; set; }
+    }
+
+    /// <summary>
+    /// A latent sampler, which has no weights; a loaded sampler draws new random numbers
+    /// </summary>
+    internal sealed class LatentSamplerDocument
+    {
+        public int LatentSize { get; set; }
+
+        public float KullbackLeiblerWeight { get; set; }
     }
 
     internal sealed class NestedNodeDocument
@@ -34,6 +50,11 @@ namespace ANN.Net.Serialization
         /// The network inside the node, as it would be saved on its own
         /// </summary>
         public NetworkDocument Network { get; set; }
+
+        /// <summary>
+        /// Set instead of <see cref="Network"/> for a node that holds a latent sampler
+        /// </summary>
+        public LatentSamplerDocument Sampler { get; set; }
     }
 
     /// <summary>
@@ -49,14 +70,21 @@ namespace ANN.Net.Serialization
                 LossType = network.LossType,
                 LossOptions = network.LossOptions,
                 Outputs = network.OutputIds.ToList(),
+                VariationalBeta = (network as VariationalAutoencoder)?.Beta,
                 Nodes = network.NodeList.Select(node => new NestedNodeDocument
                 {
                     Id = node.Id,
                     Inputs = node.Inputs.ToList(),
                     Combination = node.Combination,
-                    Network = node.Network is INetwork inner
-                        ? NetworkSerializer.ToDocument(inner)
-                        : throw new NotSupportedException($"Node {node.Id} holds a {node.Network.GetType().Name}, which cannot be saved (transformers cannot be saved yet)")
+                    Sampler = node.Network is LatentSampler sampler
+                        ? new LatentSamplerDocument { LatentSize = sampler.LatentSize, KullbackLeiblerWeight = sampler.KullbackLeiblerWeight }
+                        : null,
+                    Network = node.Network switch
+                    {
+                        LatentSampler => null,
+                        INetwork inner => NetworkSerializer.ToDocument(inner),
+                        _ => throw new NotSupportedException($"Node {node.Id} holds a {node.Network.GetType().Name}, which cannot be saved (transformers cannot be saved yet)")
+                    }
                 }).ToList()
             };
         }
@@ -68,15 +96,34 @@ namespace ANN.Net.Serialization
             var settings = new NestedNetworkSettings { InputSize = document.InputSize, LossType = document.LossType, LossOptions = document.LossOptions, Outputs = document.Outputs };
             foreach (NestedNodeDocument node in document.Nodes)
             {
-                if (node?.Network == null) throw new InvalidDataException("A node of the nested network has no network");
-                if (load(node.Network) is not IVectorNetwork network) throw new InvalidDataException($"The network of node {node.Id} cannot be inside a nested network");
+                if (node == null) throw new InvalidDataException("A node of the nested network is missing");
+                IVectorNetwork network;
+                if (node.Sampler != null)
+                {
+                    if (node.Sampler.LatentSize < 1 || !float.IsFinite(node.Sampler.KullbackLeiblerWeight) || node.Sampler.KullbackLeiblerWeight < 0)
+                        throw new InvalidDataException($"The latent sampler of node {node.Id} is invalid");
+                    network = new LatentSampler(node.Sampler.LatentSize, node.Sampler.KullbackLeiblerWeight, seed: null);
+                }
+                else if (node.Network == null)
+                {
+                    throw new InvalidDataException("A node of the nested network has no network");
+                }
+                else if (load(node.Network) is IVectorNetwork loaded)
+                {
+                    network = loaded;
+                }
+                else
+                {
+                    throw new InvalidDataException($"The network of node {node.Id} cannot be inside a nested network");
+                }
 
                 settings.Nodes.Add(new NestedNode { Id = node.Id, Network = network, Inputs = node.Inputs ?? new List<uint>(), Combination = node.Combination });
             }
 
             try
             {
-                return NestedNetwork.Build(settings);
+                NestedNetwork network = NestedNetwork.Build(settings);
+                return document.VariationalBeta is float beta ? VariationalAutoencoder.FromNested(network, beta) : network;
             }
             catch (ArgumentException exception)
             {

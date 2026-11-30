@@ -104,6 +104,27 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Builds a variational autoencoder (Kingma and Welling 2014) from an encoder that gives the means and the
+        /// log-variances of the latent values and a decoder that turns latent values into the output
+        /// </summary>
+        public static IVariationalAutoencoder BuildVariationalAutoencoder(VariationalAutoencoderSettings settings)
+        {
+            return Nested.VariationalAutoencoder.Build(settings);
+        }
+
+        /// <summary>
+        /// The sampling step of a variational autoencoder as a node for nested networks of any shape, for example a
+        /// conditional VAE whose decoder also reads a label; <see cref="BuildVariationalAutoencoder"/> builds the plain one
+        /// </summary>
+        /// <param name="kullbackLeiblerWeight">Weight of the Kullback-Leibler divergence in the loss the networks before the
+        /// sampler learn from</param>
+        /// <param name="seed">Seed of the noise; random when null</param>
+        public static ILatentSampler BuildLatentSampler(int latentSize, float kullbackLeiblerWeight = 1, int? seed = null)
+        {
+            return new Nested.LatentSampler(latentSize, kullbackLeiblerWeight, seed);
+        }
+
+        /// <summary>
         /// The network as a vector network for a node of a nested network. Networks of <see cref="BuildFFN(NetworkSettings, RecurrentLayerSettings)"/>,
         /// <see cref="BuildMatrixFFN"/>, <see cref="BuildGraph"/>, <see cref="BuildConvolutional"/> and <see cref="BuildNested"/> are vector networks
         /// </summary>

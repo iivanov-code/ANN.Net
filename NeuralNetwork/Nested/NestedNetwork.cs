@@ -16,7 +16,7 @@ namespace ANN.Net.Nested
     /// visits them in reverse, adds up the gradients of every node's consumers and hands them to the network inside,
     /// which trains itself and returns the gradient of its inputs
     /// </summary>
-    internal sealed class NestedNetwork : ANNetwork, INestedNetwork
+    internal class NestedNetwork : ANNetwork, INestedNetwork
     {
         private readonly Node[] order;
         private readonly Dictionary<uint, Node> nodes;
@@ -37,6 +37,14 @@ namespace ANN.Net.Nested
             optimizers = order.SelectMany(x => x.Network.Optimizers).ToList();
             OutputSize = outputs.Sum(SizeOf);
             Errors = new Quad[OutputSize];
+        }
+
+        /// <summary>
+        /// A network with the nodes of an already built one, for the types that add to a nested network
+        /// </summary>
+        private protected NestedNetwork(NestedNetwork network)
+            : this(network.InputSize, network.order, network.outputs, network.LossType, network.LossOptions)
+        {
         }
 
         internal LossFunctionTypes LossType { get; }
