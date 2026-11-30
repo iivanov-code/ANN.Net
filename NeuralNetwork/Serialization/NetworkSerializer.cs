@@ -32,15 +32,6 @@ namespace ANN.Net
         private const string FormatName = "ANN.Net network";
         private const int FormatVersion = 1;
 
-        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-            NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
-            Converters = { new JsonStringEnumConverter() }
-        };
-
         public static void Save(INetwork network, string filePath)
         {
             ArgumentException.ThrowIfNullOrEmpty(filePath);
@@ -54,7 +45,7 @@ namespace ANN.Net
             ArgumentNullException.ThrowIfNull(network);
             ArgumentNullException.ThrowIfNull(stream);
 
-            JsonSerializer.Serialize(stream, ToDocument(network), JsonOptions);
+            JsonSerializer.Serialize(stream, ToDocument(network), NetworkJsonContext.Default.NetworkDocument);
         }
 
         public static INetwork Load(string filePath)
@@ -72,7 +63,7 @@ namespace ANN.Net
             NetworkDocument document;
             try
             {
-                document = JsonSerializer.Deserialize<NetworkDocument>(stream, JsonOptions);
+                document = JsonSerializer.Deserialize(stream, NetworkJsonContext.Default.NetworkDocument);
             }
             catch (JsonException e)
             {

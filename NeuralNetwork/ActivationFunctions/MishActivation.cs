@@ -10,9 +10,14 @@ namespace ANN.Net.ActivationFunctions
         public Quad MaxValue => float.MaxValue;
         public Quad alpha = 1;
 
-        public MishActivation(Quad? alpha = default)
+        public MishActivation()
+            : this(1)
         {
-            this.alpha = alpha.HasValue ? alpha.Value : 1;
+        }
+
+        public MishActivation(Quad alpha)
+        {
+            this.alpha = alpha;
         }
 
         public Quad Activation(ref Quad x)

@@ -8,9 +8,9 @@ namespace ANN.Net.ActivationFunctions
     /// </summary>
     [Serializable]
     internal abstract class BaseActivation<T>
-         where T : class, IActivationFunction
+         where T : class, IActivationFunction, new()
     {
-        private static readonly Lazy<T> instance = new Lazy<T>(Activator.CreateInstance<T>);
+        private static readonly Lazy<T> instance = new Lazy<T>(() => new T());
 
         public static T Instance => instance.Value;
     }

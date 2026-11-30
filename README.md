@@ -582,6 +582,12 @@ NetworkSerializer.Save(network, stream);
 IGraphNetwork graph = NetworkSerializer.Load<IGraphNetwork>(stream);
 ```
 
+The JSON is read and written by code generated at compile time (System.Text.Json source generation), without
+reflection, so saving and loading also work in trimmed and native ahead-of-time compiled applications
+(`PublishAot`). Training, compact networks (`CompactNetworkSerializer`, a binary format) and ONNX export work there
+too. A native test application that trains, saves, loads, compacts and exports every kind of network publishes
+without trimming or AOT warnings.
+
 ## ONNX export
 
 `OnnxExporter` writes networks from `BuildFFN` and `BuildGraph` (without recurrent connections) as

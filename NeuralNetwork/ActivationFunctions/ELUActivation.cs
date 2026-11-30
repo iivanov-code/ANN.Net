@@ -11,6 +11,14 @@ namespace ANN.Net.ActivationFunctions
 
         private Quad alpha;
 
+        /// <summary>
+        /// α = 1, as in PyTorch
+        /// </summary>
+        public ELUActivation()
+            : this(1)
+        {
+        }
+
         public ELUActivation(Quad alpha)
         {
             this.alpha = alpha;
