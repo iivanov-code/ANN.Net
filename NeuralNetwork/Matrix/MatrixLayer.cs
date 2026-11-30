@@ -173,6 +173,12 @@ namespace ANN.Net.Matrix
 
         private static float RateOf(IOptimizer optimizer) => optimizer is LearningRateOptimizer withRate ? withRate.LearningRate : 0;
 
+        /// <summary>
+        /// Gradients of one weight row, kept between samples
+        /// </summary>
+        [NonSerialized]
+        private Quad[] rowGradientBuffer;
+
         public Quad[] Propagate(Quad[] input)
         {
             // row by row: every sum still adds its products in input order, then the bias, as a neuron does
@@ -211,6 +217,7 @@ namespace ANN.Net.Matrix
             }
 
             var inputGradient = new Quad[Inputs];
+            Quad[] rowGradient = rowGradientBuffer ??= new Quad[Outputs];
             for (int i = 0; i < Inputs; i++)
             {
                 Quad sum = 0;
@@ -222,21 +229,16 @@ namespace ANN.Net.Matrix
 
                 inputGradient[i] = sum;
 
-                for (int j = 0; j < Outputs; j++)
-                {
-                    Weights[row + j] = WeightOptimizer.Calculate(row + j, delta[j] * input[i], Weights[row + j]);
-                }
+                // the row's gradients delta[j] · input[i], then one optimizer step over the whole row
+                VectorMath.Scale(input[i], delta, rowGradient);
+                WeightOptimizer.Step(Weights.AsSpan(row, Outputs), rowGradient, row);
             }
 
             WeightOptimizer.Advance();
 
             if (Bias != null)
             {
-                for (int j = 0; j < Outputs; j++)
-                {
-                    Bias[j] = BiasOptimizer.Calculate(j, delta[j] * 1, Bias[j]);
-                }
-
+                BiasOptimizer.Step(Bias, delta, 0);
                 BiasOptimizer.Advance();
             }
 

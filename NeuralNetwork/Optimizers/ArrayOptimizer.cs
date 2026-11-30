@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Optimizers;
 using static System.Math;
@@ -87,13 +89,13 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public void ApplyAverage(Span<Quad> values, IReadOnlyList<ArrayOptimizer> collectors, int samples)
         {
-            for (int i = 0; i < Length; i++)
-            {
-                Quad sum = collectors[0].collected[i];
-                for (int c = 1; c < collectors.Count; c++) sum += collectors[c].collected[i];
-                values[i] = Calculate(i, sum / samples, values[i]);
-            }
+            var means = (Quad[])collectors[0].collected.Clone();
+            for (int c = 1; c < collectors.Count; c++) Add(collectors[c].collected, means);
 
+            Quad divisor = samples;
+            for (int i = 0; i < means.Length; i++) means[i] /= divisor;
+
+            Step(values.Slice(0, Length), means, 0);
             Advance();
         }
 
@@ -121,12 +123,139 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public void Update(Quad[] values, Quad[] gradients)
         {
-            for (int i = 0; i < Length; i++)
+            Step(values.AsSpan(0, Length), gradients.AsSpan(0, Length), 0);
+            Advance();
+        }
+
+        /// <summary>
+        /// Elements <paramref name="start"/> to start + values.Length - 1 of a step, as <see cref="Calculate"/> computes
+        /// them one by one; call <see cref="Advance"/> once all elements of the step are done. The update rule is chosen
+        /// once, and the rules whose operations <see cref="Vector{T}"/> has run several elements at a time with the same
+        /// operations in the same order, so the values are the same as element by element. AdaMax and AMSGrad take the
+        /// maximum, whose NaN handling differs between vector and scalar code, so they stay element by element
+        /// </summary>
+        public void Step(Span<Quad> values, ReadOnlySpan<Quad> gradients, int start)
+        {
+            if (gradients.Length != values.Length) throw new ArgumentException("Every value needs a gradient", nameof(gradients));
+            if (start < 0 || start + values.Length > Length) throw new ArgumentOutOfRangeException(nameof(start));
+
+            if (collected != null)
             {
-                values[i] = Calculate(i, gradients[i], values[i]);
+                Add(gradients, collected.AsSpan(start, values.Length));
+                return;
             }
 
-            Advance();
+            int done = Vector.IsHardwareAccelerated ? VectorStep(Floats(values), Floats(gradients), start) : 0;
+            for (int i = done; i < values.Length; i++)
+            {
+                values[i] = Calculate(start + i, gradients[i], values[i]);
+            }
+        }
+
+        private static Span<float> Floats(Span<Quad> values) => MemoryMarshal.Cast<Quad, float>(values);
+
+        private static ReadOnlySpan<float> Floats(ReadOnlySpan<Quad> values) => MemoryMarshal.Cast<Quad, float>(values);
+
+        /// <summary>
+        /// target[i] += values[i]
+        /// </summary>
+        private static void Add(ReadOnlySpan<Quad> values, Span<Quad> target)
+        {
+            ReadOnlySpan<float> source = Floats(values);
+            Span<float> sums = Floats(target);
+            int i = 0;
+            if (Vector.IsHardwareAccelerated)
+            {
+                for (; i <= source.Length - Vector<float>.Count; i += Vector<float>.Count)
+                {
+                    (new Vector<float>(sums.Slice(i)) + new Vector<float>(source.Slice(i))).CopyTo(sums.Slice(i));
+                }
+            }
+
+            for (; i < source.Length; i++) sums[i] += source[i];
+        }
+
+        /// <summary>
+        /// The whole vectors of a step; returns how many elements it did, the rest is left to <see cref="Calculate"/>.
+        /// Every line is the expression of <see cref="Calculate"/> with the same order of operations
+        /// </summary>
+        private int VectorStep(Span<float> w, ReadOnlySpan<float> g, int start)
+        {
+            int width = Vector<float>.Count, length = w.Length - (w.Length % width);
+            float rate = LearningRate, beta = Beta, beta1 = Beta1, beta2 = Beta2;
+            float oneMinusBeta = 1 - Beta, oneMinusBeta1 = 1 - Beta1, oneMinusBeta2 = 1 - Beta2;
+            Span<float> ms = m == null ? default : Floats(m.AsSpan(start, w.Length));
+            Span<float> vs = v == null ? default : Floats(v.AsSpan(start, w.Length));
+            var epsilon = new Vector<float>(Epsilon);
+
+            switch (Type)
+            {
+                case OptimizerTypes.Normal:
+                    for (int i = 0; i < length; i += width)
+                    {
+                        (new Vector<float>(w.Slice(i)) - (new Vector<float>(g.Slice(i)) * rate)).CopyTo(w.Slice(i));
+                    }
+
+                    return length;
+
+                case OptimizerTypes.Momentum:
+                    for (int i = 0; i < length; i += width)
+                    {
+                        Vector<float> velocity = (beta * new Vector<float>(vs.Slice(i))) + (rate * new Vector<float>(g.Slice(i)));
+                        velocity.CopyTo(vs.Slice(i));
+                        (new Vector<float>(w.Slice(i)) - velocity).CopyTo(w.Slice(i));
+                    }
+
+                    return length;
+
+                case OptimizerTypes.Nesterov:
+                    for (int i = 0; i < length; i += width)
+                    {
+                        var gradient = new Vector<float>(g.Slice(i));
+                        Vector<float> velocity = (beta * new Vector<float>(vs.Slice(i))) + gradient;
+                        velocity.CopyTo(vs.Slice(i));
+                        (new Vector<float>(w.Slice(i)) - (rate * (gradient + (beta * velocity)))).CopyTo(w.Slice(i));
+                    }
+
+                    return length;
+
+                case OptimizerTypes.RMSprop:
+                    for (int i = 0; i < length; i += width)
+                    {
+                        var gradient = new Vector<float>(g.Slice(i));
+                        Vector<float> average = (beta * new Vector<float>(vs.Slice(i))) + (oneMinusBeta * gradient * gradient);
+                        average.CopyTo(vs.Slice(i));
+                        (new Vector<float>(w.Slice(i)) - (rate * gradient / (Vector.SquareRoot(average) + epsilon))).CopyTo(w.Slice(i));
+                    }
+
+                    return length;
+
+                case OptimizerTypes.Adam:
+                case OptimizerTypes.Nadam:
+                {
+                    float correction1Value = correction1, correction2Value = correction2, next = nextCorrection1;
+                    bool nadam = Type == OptimizerTypes.Nadam;
+                    for (int i = 0; i < length; i += width)
+                    {
+                        var gradient = new Vector<float>(g.Slice(i));
+                        Vector<float> first = (beta1 * new Vector<float>(ms.Slice(i))) + (oneMinusBeta1 * gradient);
+                        Vector<float> second = (beta2 * new Vector<float>(vs.Slice(i))) + (oneMinusBeta2 * gradient * gradient);
+                        first.CopyTo(ms.Slice(i));
+                        second.CopyTo(vs.Slice(i));
+
+                        Vector<float> mHat = nadam
+                            ? (beta1 * first / next) + (oneMinusBeta1 * gradient / correction1Value)
+                            : first / correction1Value;
+                        Vector<float> vHatValue = second / correction2Value;
+                        (new Vector<float>(w.Slice(i)) - (rate * mHat / (Vector.SquareRoot(vHatValue) + epsilon))).CopyTo(w.Slice(i));
+                    }
+
+                    return length;
+                }
+
+                default:
+                    return 0;
+            }
         }
 
         /// <summary>

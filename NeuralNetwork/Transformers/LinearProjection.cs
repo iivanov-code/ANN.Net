@@ -145,15 +145,8 @@ namespace ANN.Net.Transformers
                 }
             }
 
-            for (int i = 0; i < weightGradients.Length; i++)
-            {
-                weights[i] = this.weightOptimizer.Calculate(i, weightGradients[i], weights[i]);
-            }
-
-            for (int j = 0; j < outputsCount; j++)
-            {
-                this.biases[j] = this.biasOptimizer.Calculate(j, biasGradients[j], this.biases[j]);
-            }
+            this.weightOptimizer.Step(weights, weightGradients, 0);
+            this.biasOptimizer.Step(this.biases, biasGradients, 0);
 
             this.weightOptimizer.Advance();
             this.biasOptimizer.Advance();

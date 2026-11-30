@@ -41,6 +41,26 @@ namespace ANN.Net.Utils
         public static void Axpy(Quad x, ReadOnlySpan<Quad> row, Span<Quad> output) => Axpy((float)x, Floats(row), Floats(output));
 
         /// <summary>
+        /// output[i] = x * row[i]
+        /// </summary>
+        public static void Scale(Quad x, ReadOnlySpan<Quad> row, Span<Quad> output)
+        {
+            ReadOnlySpan<float> source = Floats(row);
+            Span<float> target = Floats(output);
+            float factor = x;
+            int i = 0;
+            if (Vector.IsHardwareAccelerated)
+            {
+                for (; i <= source.Length - Vector<float>.Count; i += Vector<float>.Count)
+                {
+                    (new Vector<float>(source.Slice(i)) * factor).CopyTo(target.Slice(i));
+                }
+            }
+
+            for (; i < source.Length; i++) target[i] = source[i] * factor;
+        }
+
+        /// <summary>
         /// The first and last output position (row or column) whose input position, output · stride - padding + kernel
         /// offset, lies inside an input of <paramref name="inputLength"/>; first &gt; last when there is none
         /// </summary>
