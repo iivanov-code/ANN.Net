@@ -637,7 +637,7 @@ Quad[][] outputs = transformer.Propagate(sequence);   // one Quad[] per input ve
 Quad totalError = transformer.Backpropagate(targets); // same shape as outputs
 ```
 
-The feed forward sub-layer of every block comes in two interchangeable
+The feed forward sub-layer of every block comes in three interchangeable
 implementations, chosen with `FeedForwardType`:
 
 - `FeedForwardType.Matrix` (default): two dense projections over weight
@@ -652,6 +652,46 @@ implementations, chosen with `FeedForwardType`:
 ```csharp
 settings.FeedForwardType = FeedForwardType.NeuronGraph;
 ```
+
+- `FeedForwardType.MixtureOfExperts`: a mixture of experts, as in Switch
+  Transformer and Mixtral (see below).
+
+### Mixture-of-experts transformers
+
+With `FeedForwardType.MixtureOfExperts` every block has `ExpertsCount` dense feed-forward networks (experts) of
+`FeedForwardDimension` hidden values and a linear router. For every token the router's soft-max picks the
+`ExpertsPerToken` most likely experts; the token's output is the sum of their outputs weighted by their gates. With
+one expert per token the gate is the expert's probability (Switch Transformer), so the router also learns from the
+task; with more, the chosen probabilities are scaled to add up to 1 (Mixtral). The tokens of a sequence are grouped by
+expert, so each chosen expert runs once per sequence, and experts that no token chose neither run nor learn. A block
+of E experts has E times the feed-forward weights of a dense block but, with k experts per token, only k times its
+work per token.
+
+```csharp
+ISequenceNetwork transformer = NetworkFactory.BuildTransformer(new TransformerSettings
+{
+    InputDimension = 32, ModelDimension = 64, HeadsCount = 4, LayersCount = 4, OutputDimension = 32,
+    MaxSequenceLength = 128, UseCausalMask = true, OutputApplySoftMax = true, OptimizerType = OptimizerTypes.Adam,
+    FeedForwardType = FeedForwardType.MixtureOfExperts,
+    FeedForwardDimension = 128,      // hidden values of every expert
+    ExpertsCount = 8,
+    ExpertsPerToken = 2,             // top-k
+    LoadBalancingWeight = 0.01f,     // α of the load balancing loss
+});
+```
+
+The router learns from a load balancing loss as well, α · E · Σᵢ fᵢ Pᵢ over the tokens of a sequence, with fᵢ the share
+of the routings that went to expert i and Pᵢ its mean probability (Switch Transformer). It is α when the experts are
+used equally and grows when the router favours some; it adds to the gradients but not to the loss `Backpropagate`
+returns. Expert transformers train in batches on all processors (`TrainBatch`, with exactly the result of training
+one sequence at a time and independent of the number of threads), compact (`NetworkCompactor.CompactSequence`,
+which also routes every token and runs only its experts) and serve language models.
+
+The tests check the routing (top-k, ties, gates) and the gradients of the gates and of the balancing loss against finite
+differences, the input gradients of an expert block, that unchosen experts do not change, that compact transformers
+match the network, and that with the same work per token a mixture of 4 experts learns a task whose tokens follow
+four different rules better than a dense network (cross entropy 0.50 against 0.62), and that an expert language model
+learns the periodic language (perplexity 1.17).
 
 ## Recurrent networks (LSTM and GRU)
 
@@ -884,6 +924,37 @@ convolutions and `OutputDimension = 0`, the decoder (see "Transposed convolution
 The tests check the sampler's distribution, its divergence and its gradients against finite differences, and that a VAE learns data on a curve: reconstructions within a mean
 squared error of 0.003, latent means centred on 0, generated samples about 600 times closer to the curve than
 random vectors (the test asks for 5), and a larger β giving a smaller divergence.
+
+### Mixture of experts
+
+`NetworkFactory.BuildMixtureOfExperts` combines a gate network with expert networks of any kind (matrix, graph, KAN,
+convolutional, nested, even another mixture). For every input the gate's soft-max picks the `ExpertsPerInput` best
+experts, which run on the input, and the output is the sum of their outputs weighted by their gates, with the same
+top-k rules as the transformer's experts. Only the chosen experts propagate and learn: experts add parameters without
+adding work per input.
+
+```csharp
+IMixtureOfExpertsNetwork moe = NetworkFactory.BuildMixtureOfExperts(new MixtureOfExpertsSettings
+{
+    Gate = NetworkFactory.BuildMatrixFFN(routerSettings),      // 16 inputs -> 4 scores, identity outputs, no hidden layer
+    Experts = { expert0, expert1, expert2, expert3 },          // 16 inputs -> 3 outputs each
+    ExpertsPerInput = 1,
+    LoadBalancingWeight = 0.01f,
+    LossType = LossFunctionTypes.MeanSquared,
+});
+
+moe.Propagate(input);
+moe.Backpropagate(target);
+IReadOnlyList<int> chosen = moe.LastExperts;                  // and LastGates, ExpertUsage, LastLoadBalancingLoss
+```
+
+The network trains one input at a time, so the shares fᵢ of its load balancing loss are running averages over about
+the last 100 inputs. It is an `INetwork` and an `IVectorNetwork`: it saves and loads (also inside nested networks)
+when the gate and the experts can, and sits inside nested networks; it cannot be compacted or exported to ONNX yet.
+The tests check the gradients against finite differences, that only the chosen experts learn, that the gate learns to
+send two regions of the input with different rules to different experts (99% of the inputs go to an expert of their
+own region), and that load balancing spreads the inputs again when the gate starts out sending all of them to one
+expert (that expert's share falls from 100% to 39%).
 
 ## Spiking networks
 
