@@ -104,6 +104,16 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Builds a mixture of experts (Shazeer et al. 2017): a gate network scores the experts, the best
+        /// <see cref="MixtureOfExpertsSettings.ExpertsPerInput"/> of them run, and their outputs are added with their
+        /// gates as weights. Gate and experts are vector networks of any kind
+        /// </summary>
+        public static IMixtureOfExpertsNetwork BuildMixtureOfExperts(MixtureOfExpertsSettings settings)
+        {
+            return Experts.MixtureOfExpertsNetwork.Build(settings);
+        }
+
+        /// <summary>
         /// Builds a variational autoencoder (Kingma and Welling 2014) from an encoder that gives the means and the
         /// log-variances of the latent values and a decoder that turns latent values into the output
         /// </summary>

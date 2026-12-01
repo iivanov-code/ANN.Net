@@ -137,6 +137,15 @@ namespace ANN.Net
                         Nested = NestedSerializer.ToDocument(nested)
                     };
 
+                case Experts.MixtureOfExpertsNetwork mixture:
+                    return new NetworkDocument
+                    {
+                        Format = FormatName,
+                        Version = FormatVersion,
+                        Kind = NetworkKind.MixtureOfExperts,
+                        MixtureOfExperts = MixtureOfExpertsSerializer.ToDocument(mixture)
+                    };
+
                 case Network n:
                     layered = n;
                     kind = NetworkKind.Layered;
@@ -307,6 +316,9 @@ namespace ANN.Net
 
             if (document.Kind == NetworkKind.Nested)
                 return NestedSerializer.FromDocument(document.Nested, FromDocument);
+
+            if (document.Kind == NetworkKind.MixtureOfExperts)
+                return MixtureOfExpertsSerializer.FromDocument(document.MixtureOfExperts, FromDocument);
 
             List<NeuronDocument> neuronDocuments = document.Neurons ?? new List<NeuronDocument>();
             List<SynapseDocument> synapseDocuments = document.Synapses ?? new List<SynapseDocument>();

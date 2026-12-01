@@ -30,6 +30,9 @@ namespace ANN.Net
             if (network is Nested.NestedNetwork)
                 throw new NotSupportedException("Nested networks cannot be compacted yet");
 
+            if (network is Experts.MixtureOfExpertsNetwork)
+                throw new NotSupportedException("Mixtures of experts cannot be compacted yet; compact the gate and the experts one by one");
+
             if (network is Matrix.MatrixNetwork matrix)
                 return new CompactGraphNetwork(GraphPlan.Create(matrix), options);
 

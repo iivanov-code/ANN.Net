@@ -77,6 +77,9 @@ namespace ANN.Net
             if (network is Nested.NestedNetwork)
                 throw new NotSupportedException("Nested networks cannot be exported to ONNX yet");
 
+            if (network is Experts.MixtureOfExpertsNetwork)
+                throw new NotSupportedException("Mixtures of experts cannot be exported to ONNX yet");
+
             if (network is Matrix.MatrixNetwork matrix)
                 return new Builder(GraphPlan.Create(matrix), "Exported from an ANN.Net matrix network", options).Build();
 

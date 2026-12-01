@@ -66,6 +66,11 @@ namespace ANN.Net.Serialization
         /// Nodes of a <see cref="NetworkKind.Nested"/> network
         /// </summary>
         public NestedDocument Nested { get; set; }
+
+        /// <summary>
+        /// Gate and experts of a <see cref="NetworkKind.MixtureOfExperts"/> network
+        /// </summary>
+        public MixtureOfExpertsDocument MixtureOfExperts { get; set; }
     }
 
     internal enum NetworkKind
@@ -88,7 +93,12 @@ namespace ANN.Net.Serialization
         /// <summary>
         /// Network of networks from <c>NetworkFactory.BuildNested</c>; stored in <see cref="NetworkDocument.Nested"/>
         /// </summary>
-        Nested = 3
+        Nested = 3,
+
+        /// <summary>
+        /// Mixture of experts from <c>NetworkFactory.BuildMixtureOfExperts</c>; stored in <see cref="NetworkDocument.MixtureOfExperts"/>
+        /// </summary>
+        MixtureOfExperts = 4
     }
 
     internal sealed class NeuronDocument
