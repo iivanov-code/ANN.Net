@@ -26,12 +26,18 @@ namespace ANN.Net.Transformers
                                        FeedForwardType feedForwardType,
                                        OptimizerTypes optimizerType,
                                        WeightInitType initializationType,
-                                       ICollection<LearningRateOptimizer> optimizers)
+                                       ICollection<LearningRateOptimizer> optimizers,
+                                       int expertsCount = 8,
+                                       int expertsPerToken = 2,
+                                       float loadBalancingWeight = 0.01f)
         {
             this.attentionNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
             this.attention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask, optimizerType, initializationType, optimizers);
             this.feedForwardNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
-            this.feedForward = CreateFeedForward(feedForwardType, modelDimension, feedForwardDimension, feedForwardActivationType, optimizerType, initializationType, optimizers);
+            this.feedForward = feedForwardType == FeedForwardType.MixtureOfExperts
+                ? new Experts.MixtureOfExpertsFeedForward(modelDimension, feedForwardDimension, expertsCount, expertsPerToken, loadBalancingWeight,
+                                                          feedForwardActivationType, optimizerType, initializationType, optimizers)
+                : CreateFeedForward(feedForwardType, modelDimension, feedForwardDimension, feedForwardActivationType, optimizerType, initializationType, optimizers);
         }
 
         private TransformerEncoderBlock(TransformerEncoderBlock master, ReplicaContext context)

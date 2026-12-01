@@ -52,7 +52,10 @@ namespace ANN.Net.Transformers
                                                             settings.FeedForwardType,
                                                             settings.OptimizerType,
                                                             settings.InitializationType,
-                                                            this.Optimizers));
+                                                            this.Optimizers,
+                                                            settings.ExpertsCount,
+                                                            settings.ExpertsPerToken,
+                                                            settings.LoadBalancingWeight));
             }
 
             this.outputNormalization = new LayerNormalization(settings.ModelDimension, settings.OptimizerType, this.Optimizers);
@@ -247,6 +250,14 @@ namespace ANN.Net.Transformers
             if (settings.MaxSequenceLength < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.MaxSequenceLength));
             if (settings.ModelDimension % settings.HeadsCount != 0)
                 throw new ArgumentException("Model dimension must be divisible by the heads count", nameof(settings.HeadsCount));
+            if (settings.FeedForwardType == Abstractions.Enums.FeedForwardType.MixtureOfExperts)
+            {
+                if (settings.ExpertsCount < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.ExpertsCount));
+                if (settings.ExpertsPerToken < 1 || settings.ExpertsPerToken > settings.ExpertsCount)
+                    throw new ArgumentException($"Must be between 1 and {settings.ExpertsCount}", nameof(settings.ExpertsPerToken));
+                if (!float.IsFinite(settings.LoadBalancingWeight) || settings.LoadBalancingWeight < 0)
+                    throw new ArgumentException("Must be finite and not negative", nameof(settings.LoadBalancingWeight));
+            }
         }
     }
 }

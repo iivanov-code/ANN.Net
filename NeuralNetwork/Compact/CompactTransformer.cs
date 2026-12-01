@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Interfaces;
+using ANN.Net.Experts;
 using ANN.Net.Serialization;
 using ANN.Net.Transformers;
 
@@ -354,6 +355,9 @@ namespace ANN.Net.Compact
             private readonly GraphPlan graphPlan;
             private CompactGraphNetwork graph;
 
+            // or a mixture of experts
+            private readonly ExpertLayer experts;
+
             public Block(TransformerEncoderBlock block)
             {
                 attentionNormalization = new Norm(block.AttentionNormalization);
@@ -378,14 +382,20 @@ namespace ANN.Net.Compact
                         graphPlan = GraphPlan.Create(NetworkSerializer.ToDocument(neurons.Network));
                         break;
 
+                    case Experts.MixtureOfExpertsFeedForward mixture:
+                        experts = new ExpertLayer(mixture);
+                        break;
+
                     default:
                         throw new NotSupportedException($"A {block.FeedForward.GetType().Name} cannot be compacted");
                 }
             }
 
             private Block(Norm attentionNormalization, Projection query, Projection key, Projection value, Projection output, int heads, bool causal, float scale,
-                          Norm feedForwardNormalization, Projection expansion, CompactActivation activation, Projection contraction, CompactGraphNetwork graph)
+                          Norm feedForwardNormalization, Projection expansion, CompactActivation activation, Projection contraction, CompactGraphNetwork graph,
+                          ExpertLayer experts = null)
             {
+                this.experts = experts;
                 this.attentionNormalization = attentionNormalization;
                 this.query = query;
                 this.key = key;
@@ -402,7 +412,9 @@ namespace ANN.Net.Compact
             }
 
             public IEnumerable<Projection> Projections =>
-                new[] { query, key, value, output }.Concat(expansion == null ? Array.Empty<Projection>() : new[] { expansion, contraction });
+                new[] { query, key, value, output }
+                    .Concat(expansion == null ? Array.Empty<Projection>() : new[] { expansion, contraction })
+                    .Concat(experts == null ? Array.Empty<Projection>() : experts.Projections);
 
             public IEnumerable<float[]> GraphWeights => graphPlan == null ? Array.Empty<float[]>() : GraphPruner.Weights(graphPlan);
 
@@ -427,7 +439,11 @@ namespace ANN.Net.Compact
 
                 feedForwardNormalization.Run(residual, normalized, length);
                 var transformed = new float[hidden.Length];
-                if (graph != null)
+                if (experts != null)
+                {
+                    experts.Run(normalized, transformed, length, d);
+                }
+                else if (graph != null)
                 {
                     for (int t = 0; t < length; t++) graph.Propagate(normalized.AsSpan(t * d, d), transformed.AsSpan(t * d, d));
                 }
@@ -499,8 +515,12 @@ namespace ANN.Net.Compact
                 writer.Write(causal);
                 writer.Write(scale);
                 feedForwardNormalization.Write(writer);
-                writer.Write(graph == null ? (byte)1 : (byte)2);
-                if (graph == null)
+                writer.Write(experts != null ? (byte)3 : graph == null ? (byte)1 : (byte)2);
+                if (experts != null)
+                {
+                    experts.Write(writer);
+                }
+                else if (graph == null)
                 {
                     expansion.Write(writer);
                     writer.Write((int)activation.Type);
@@ -537,10 +557,107 @@ namespace ANN.Net.Compact
                     return new Block(attentionNormalization, query, key, value, output, heads, causal, scale, feedForwardNormalization, expansion, activation, contraction, null);
                 }
 
+                if (kind == 3)
+                {
+                    ExpertLayer mixture = ExpertLayer.Read(reader, precision, d);
+                    return new Block(attentionNormalization, query, key, value, output, heads, causal, scale, feedForwardNormalization, null, null, null, null, mixture);
+                }
+
                 CompactIO.Require(kind == 2, $"Unknown feed-forward kind {kind}");
                 CompactGraphNetwork graph = CompactGraphNetwork.Read(reader, precision);
                 CompactIO.Require(graph.InputCount == d && graph.OutputCount == d, "The feed-forward network does not fit the transformer");
                 return new Block(attentionNormalization, query, key, value, output, heads, causal, scale, feedForwardNormalization, null, null, null, graph);
+            }
+        }
+
+        /// <summary>
+        /// Mixture of experts of a feed-forward sub-layer: the router scores the experts of every token, the chosen ones run
+        /// on that token, and their outputs are added in expert order with their gates as weights
+        /// </summary>
+        private sealed class ExpertLayer
+        {
+            private readonly Projection router;
+            private readonly Projection[] expansions, contractions;
+            private readonly CompactActivation activation;
+            private readonly int expertsPerToken;
+
+            public ExpertLayer(Experts.MixtureOfExpertsFeedForward mixture)
+            {
+                router = new Projection(mixture.Router);
+                expansions = mixture.Experts.Select(x => new Projection(x.Expansion)).ToArray();
+                contractions = mixture.Experts.Select(x => new Projection(x.Contraction)).ToArray();
+                activation = CompactActivation.Of(mixture.Experts[0].ActivationType);
+                expertsPerToken = mixture.ExpertsPerToken;
+            }
+
+            private ExpertLayer(Projection router, Projection[] expansions, Projection[] contractions, CompactActivation activation, int expertsPerToken)
+            {
+                this.router = router;
+                this.expansions = expansions;
+                this.contractions = contractions;
+                this.activation = activation;
+                this.expertsPerToken = expertsPerToken;
+            }
+
+            public IEnumerable<Projection> Projections => new[] { router }.Concat(expansions).Concat(contractions);
+
+            public void Run(float[] normalized, float[] transformed, int length, int d)
+            {
+                int count = expansions.Length;
+                var logits = new float[length * count];
+                router.Run(normalized, logits, length);
+
+                var hidden = new float[expansions[0].Outputs];
+                var result = new float[d];
+                var scores = new Quad[count];
+                for (int t = 0; t < length; t++)
+                {
+                    for (int e = 0; e < count; e++) scores[e] = logits[(t * count) + e];
+                    Route route = ExpertRouting.Choose(scores, expertsPerToken);
+                    for (int n = 0; n < route.Experts.Length; n++)
+                    {
+                        int expert = route.Experts[n];
+                        expansions[expert].Run(normalized.AsSpan(t * d, d), hidden, 1);
+                        activation.Apply(hidden);
+                        contractions[expert].Run(hidden, result, 1);
+
+                        float gate = route.Gates[n];
+                        for (int i = 0; i < d; i++) transformed[(t * d) + i] += gate * result[i];
+                    }
+                }
+            }
+
+            public void Write(BinaryWriter writer)
+            {
+                writer.Write(expertsPerToken);
+                writer.Write(expansions.Length);
+                writer.Write((int)activation.Type);
+                writer.Write(expansions[0].Outputs);
+                router.Write(writer);
+                for (int e = 0; e < expansions.Length; e++)
+                {
+                    expansions[e].Write(writer);
+                    contractions[e].Write(writer);
+                }
+            }
+
+            public static ExpertLayer Read(BinaryReader reader, WeightPrecision precision, int d)
+            {
+                int perToken = reader.ReadInt32(), count = reader.ReadInt32();
+                CompactActivation activation = CompactActivation.Of(reader.ReadActivation());
+                int hiddenSize = reader.ReadInt32();
+                CompactIO.Require(count > 0 && count <= 65_536 && perToken > 0 && perToken <= count && hiddenSize > 0, "Invalid mixture of experts");
+
+                Projection router = Projection.Read(reader, precision, d, count);
+                var expansions = new Projection[count];
+                var contractions = new Projection[count];
+                for (int e = 0; e < count; e++)
+                {
+                    expansions[e] = Projection.Read(reader, precision, d, hiddenSize);
+                    contractions[e] = Projection.Read(reader, precision, hiddenSize, d);
+                }
+
+                return new ExpertLayer(router, expansions, contractions, activation, perToken);
             }
         }
     }

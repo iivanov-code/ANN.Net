@@ -56,6 +56,27 @@ namespace ANN.Net.Abstractions.Settings
         [DefaultValue(FeedForwardType.Matrix)]
         public FeedForwardType FeedForwardType { get; set; }
 
+        /// <summary>
+        /// Experts of every feed-forward sub-layer with <see cref="FeedForwardType.MixtureOfExperts"/>
+        /// </summary>
+        [DefaultValue(8)]
+        public ushort ExpertsCount { get; set; } = 8;
+
+        /// <summary>
+        /// Experts that process every token (top-k): 1 as in Switch Transformer, 2 as in Mixtral. With 1 the token's
+        /// output is the expert's output times its probability; with more, the chosen probabilities are scaled to add up to 1
+        /// </summary>
+        [DefaultValue(2)]
+        public ushort ExpertsPerToken { get; set; } = 2;
+
+        /// <summary>
+        /// Weight α of the load balancing loss α · E · Σᵢ fᵢ Pᵢ over the tokens of a sequence (Switch Transformer), with
+        /// fᵢ the share of the tokens' routings that went to expert i and Pᵢ its mean probability; 0 turns it off. It
+        /// adds to the gradients but not to the loss <see cref="Interfaces.ISequenceNetwork.Backpropagate"/> returns
+        /// </summary>
+        [DefaultValue(0.01f)]
+        public float LoadBalancingWeight { get; set; } = 0.01f;
+
         [DefaultValue(OptimizerTypes.Normal)]
         public OptimizerTypes OptimizerType { get; set; }
 

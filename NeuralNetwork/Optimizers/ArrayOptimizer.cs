@@ -27,6 +27,7 @@ namespace ANN.Net.Optimizers
         private readonly Quad[] v;
         private readonly Quad[] vHat;
         private readonly Quad[] collected;
+        private bool received;
         private uint t = 1;
         private Quad correction1, correction2, nextCorrection1;
 
@@ -80,7 +81,9 @@ namespace ANN.Net.Optimizers
 
         public void ClearCollected()
         {
-            if (collected != null) Array.Clear(collected);
+            if (collected == null) return;
+            Array.Clear(collected);
+            received = false;
         }
 
         /// <summary>
@@ -89,6 +92,12 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public void ApplyAverage(Span<Quad> values, IReadOnlyList<ArrayOptimizer> collectors, int samples)
         {
+            // values that no sample of the batch used (an expert no token chose) take no step, exactly as when the
+            // samples are trained one at a time
+            bool used = false;
+            foreach (ArrayOptimizer collector in collectors) used |= collector.received;
+            if (!used) return;
+
             var means = (Quad[])collectors[0].collected.Clone();
             for (int c = 1; c < collectors.Count; c++) Add(collectors[c].collected, means);
 
@@ -142,6 +151,7 @@ namespace ANN.Net.Optimizers
             if (collected != null)
             {
                 Add(gradients, collected.AsSpan(start, values.Length));
+                received = true;
                 return;
             }
 
@@ -266,6 +276,7 @@ namespace ANN.Net.Optimizers
             if (collected != null)
             {
                 collected[index] += gradient;
+                received = true;
                 return weight;
             }
 
