@@ -255,6 +255,24 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// fastText network over the given words; the position of a word in <paramref name="vocabulary"/> is its token
+        /// id. The words must be distinct and not empty, and there must be at least 2 of them
+        /// </summary>
+        public static IFastTextNetwork BuildFastText(FastTextSettings settings, IEnumerable<string> vocabulary)
+        {
+            return new FastTextNetwork(settings, vocabulary);
+        }
+
+        /// <summary>
+        /// The distinct words of the sentences that occur at least <paramref name="minCount"/> times, the most frequent
+        /// first, to be the vocabulary of <see cref="BuildFastText"/>. fastText keeps words seen at least 5 times
+        /// </summary>
+        public static IReadOnlyList<string> BuildWordVocabulary(IEnumerable<string[]> sentences, int minCount = 5)
+        {
+            return WordVocabulary.Build(sentences, minCount);
+        }
+
+        /// <summary>
         /// Ties a trained tokenizer, optional token embeddings and a soft-max sequence network
         /// into a next-token language model
         /// </summary>

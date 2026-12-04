@@ -219,7 +219,7 @@ The tests compare every optimizer, and the array optimizers, with the weights Py
 Neuron, matrix, graph and nested networks train on the loss of their `LossType`: `Backpropagate` sends the
 gradient of that loss back through the network and returns the loss. `Errors` holds that gradient, which is
 predicted - target for `Squared`. With `OutputApplySoftMax` the gradient goes through the division of the outputs by
-their sum. Convolutional, transformer, recurrent and Word2Vec networks have their own losses: cross entropy for
+their sum. Convolutional, transformer, recurrent, Word2Vec and fastText networks have their own losses: cross entropy for
 soft-max outputs, otherwise half the squared error.
 
 With e = predicted - target for each of the n outputs:
@@ -1282,6 +1282,68 @@ as well, for a custom training loop: the scores are the sigmoid of the dot
 product between the mean input embedding of the input tokens and the output
 embedding of every output token, and the targets are 1 for a real context token
 and 0 for a noise token.
+
+## fastText embeddings
+
+`NetworkFactory.BuildFastText` builds a fastText network behind
+`IFastTextNetwork`, which extends `IEmbeddingNetwork`. It trains like word2vec
+(skip-gram or continuous bag of words with negative sampling), but a word is
+represented by its own vector together with the vectors of its character
+n-grams: `where` with n from 3 to 6 is `<wh`, `<whe`, `<wher`, `<where`, `whe`,
+... `re>`, where `<` and `>` mark the start and end of the word. The n-grams are
+hashed (FNV-1a) into `BucketCount` shared rows. Words with common pieces get
+related vectors, and words that are not in the vocabulary, misspellings and
+other forms of known words still get a vector from their n-grams.
+
+fastText works on whole words, so its vocabulary is a list of words rather
+than the ids of a tokenizer: the position of a word in the list is its token
+id. `NetworkFactory.BuildWordVocabulary` collects the words of a corpus that
+occur at least `minCount` times, the most frequent first.
+
+```csharp
+List<string[]> sentences = lines.Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToList();
+IReadOnlyList<string> vocabulary = NetworkFactory.BuildWordVocabulary(sentences, minCount: 5);
+
+IFastTextNetwork fastText = NetworkFactory.BuildFastText(new FastTextSettings
+{
+    EmbeddingDimension = 100,
+    Architecture = Word2VecArchitecture.SkipGram,
+    WindowSize = 5,
+    NegativeSamplesCount = 5,
+    NoiseDistributionPower = 0.5f, // fastText draws noise words by count^0.5
+    SubsamplingThreshold = 1e-4f,
+    MinN = 3,                      // n-gram lengths, counting the < and > markers
+    MaxN = 6,                      // 0 turns subwords off: plain word2vec
+    BucketCount = 200_000,         // rows the n-grams are hashed into; fastText uses 2,000,000
+    Seed = 42,
+    OptimizerType = OptimizerTypes.Normal
+}, vocabulary);
+
+foreach (LearningRateOptimizer optimizer in fastText.Optimizers)
+{
+    optimizer.LearningRate = 0.05f;
+}
+
+for (int epoch = 0; epoch < 5; epoch++)
+{
+    Quad loss = fastText.Train(sentences);              // words outside the vocabulary are left out
+}
+
+Quad[] known = fastText.GetWordVector("running");       // any word, in the vocabulary or not
+Quad similarity = fastText.CosineSimilarity("running", "runnning");
+var neighbours = fastText.MostSimilar("runnning", 10);  // (Word, Similarity), best first
+IReadOnlyList<string> pieces = fastText.GetSubwords("running");
+int[] tokens = fastText.Encode(sentence);               // ids of the known words, for Embed, Propagate, ...
+```
+
+The vector of a word of the vocabulary is the mean of its own row and its
+n-gram rows; the vector of any other word is the mean of its n-gram rows, or
+zero when it has none. `GetEmbedding`, `Embed` and `Embeddings` return those
+vectors for token ids, computed on every call. During training every input
+row takes the whole gradient of the hidden vector, as in the reference
+implementation, rather than a share of it. The input matrix has one row per
+word plus one per bucket, each with its optimizer, so `BucketCount` drives the
+memory: 200,000 rows of 100 values are 80 MB before optimizer state.
 
 ## Language model
 

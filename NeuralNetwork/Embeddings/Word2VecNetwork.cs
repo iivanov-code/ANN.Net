@@ -19,9 +19,6 @@ namespace ANN.Net.Embeddings
     [Serializable]
     internal sealed class Word2VecNetwork : IEmbeddingNetwork
     {
-        private const double LOG_EPSILON = 1e-7;
-        private const int NEGATIVE_REDRAW_ATTEMPTS = 10;
-
         private readonly Word2VecSettings settings;
         private readonly Quad[][] inputEmbeddings;
         private readonly Quad[][] outputEmbeddings;
@@ -71,8 +68,7 @@ namespace ANN.Net.Embeddings
             }
 
             // the first output token of a training sample is the real context, the rest are noise
-            this.sampleTargets = new Quad[1 + settings.NegativeSamplesCount];
-            this.sampleTargets[0] = 1;
+            this.sampleTargets = NegativeSampling.CreateSampleTargets(settings.NegativeSamplesCount);
         }
 
         public int VocabularySize => this.settings.VocabularySize;
@@ -128,7 +124,7 @@ namespace ANN.Net.Embeddings
                     logit += (double)(float)(hidden[d] * embedding[d]);
                 }
 
-                scores[k] = Sigmoid(logit);
+                scores[k] = NegativeSampling.Sigmoid(logit);
             }
 
             this.lastInputTokens = inputTokens;
@@ -158,7 +154,7 @@ namespace ANN.Net.Embeddings
                 Quad target = targets[k];
 
                 errors[k] = score - target;
-                totalLoss += CalculateLoss(target, score);
+                totalLoss += NegativeSampling.Loss(target, score);
 
                 Quad[] embedding = this.outputEmbeddings[this.lastOutputTokens[k]];
                 for (int d = 0; d < dimension; d++)
@@ -204,21 +200,14 @@ namespace ANN.Net.Embeddings
             if (sequences == null) throw new ArgumentNullException(nameof(sequences));
 
             List<int[]> corpus = sequences.ToList();
-
-            long[] counts = new long[this.VocabularySize];
-            long totalCount = 0;
             foreach (int[] sequence in corpus)
             {
                 if (sequence == null) throw new ArgumentException("Sequences must not contain null", nameof(sequences));
                 this.ValidateTokens(sequence, nameof(sequences));
-
-                foreach (int token in sequence)
-                {
-                    counts[token]++;
-                    totalCount++;
-                }
             }
 
+            long[] counts = new long[this.VocabularySize];
+            long totalCount = NegativeSampling.CountTokens(corpus, counts);
             if (totalCount == 0)
             {
                 return 0;
@@ -231,44 +220,14 @@ namespace ANN.Net.Embeddings
 
             foreach (int[] sequence in corpus)
             {
-                int[] tokens = this.Subsample(sequence, counts, totalCount);
-
-                for (int center = 0; center < tokens.Length; center++)
-                {
-                    int window = this.settings.UseDynamicWindow
-                        ? this.Random.Next(1, this.settings.WindowSize + 1)
-                        : this.settings.WindowSize;
-
-                    int start = Math.Max(0, center - window);
-                    int end = Math.Min(tokens.Length - 1, center + window);
-
-                    if (this.settings.Architecture == Word2VecArchitecture.SkipGram)
-                    {
-                        for (int position = start; position <= end; position++)
-                        {
-                            if (position == center) continue;
-
-                            totalLoss += this.TrainSample(new[] { tokens[center] }, tokens[position], noise);
-                            samplesCount++;
-                        }
-                    }
-                    else
-                    {
-                        int contextLength = end - start;
-                        if (contextLength == 0) continue;
-
-                        int[] context = new int[contextLength];
-                        int index = 0;
-                        for (int position = start; position <= end; position++)
-                        {
-                            if (position == center) continue;
-                            context[index++] = tokens[position];
-                        }
-
-                        totalLoss += this.TrainSample(context, tokens[center], noise);
-                        samplesCount++;
-                    }
-                }
+                int[] tokens = NegativeSampling.Subsample(sequence, counts, totalCount, this.settings.SubsamplingThreshold, this.Random);
+                totalLoss += NegativeSampling.ForEachSample(tokens,
+                                                            this.settings.Architecture,
+                                                            this.settings.WindowSize,
+                                                            this.settings.UseDynamicWindow,
+                                                            this.Random,
+                                                            (inputs, positive) => this.TrainSample(inputs, positive, noise),
+                                                            ref samplesCount);
             }
 
             return samplesCount == 0 ? 0 : (Quad)(totalLoss / samplesCount);
@@ -299,7 +258,7 @@ namespace ANN.Net.Embeddings
             this.ValidateToken(first, nameof(first));
             this.ValidateToken(second, nameof(second));
 
-            return CosineSimilarity(this.inputEmbeddings[first], this.inputEmbeddings[second]);
+            return NegativeSampling.CosineSimilarity(this.inputEmbeddings[first], this.inputEmbeddings[second]);
         }
 
         public IReadOnlyList<(int Token, Quad Similarity)> MostSimilar(int token, int count)
@@ -312,7 +271,7 @@ namespace ANN.Net.Embeddings
             for (int other = 0; other < this.VocabularySize; other++)
             {
                 if (other == token) continue;
-                similarities.Add((other, CosineSimilarity(embedding, this.inputEmbeddings[other])));
+                similarities.Add((other, NegativeSampling.CosineSimilarity(embedding, this.inputEmbeddings[other])));
             }
 
             return similarities.OrderByDescending(s => s.Similarity)
@@ -323,51 +282,8 @@ namespace ANN.Net.Embeddings
 
         private double TrainSample(int[] inputTokens, int positiveToken, NoiseDistribution noise)
         {
-            int[] outputTokens = new int[this.sampleTargets.Length];
-            outputTokens[0] = positiveToken;
-            for (int k = 1; k < outputTokens.Length; k++)
-            {
-                outputTokens[k] = this.SampleNegative(noise, positiveToken);
-            }
-
-            this.Propagate(inputTokens, outputTokens);
+            this.Propagate(inputTokens, NegativeSampling.DrawOutputTokens(positiveToken, this.settings.NegativeSamplesCount, noise, this.Random));
             return this.Backpropagate(this.sampleTargets);
-        }
-
-        private int SampleNegative(NoiseDistribution noise, int positiveToken)
-        {
-            int negative = noise.Sample(this.Random);
-            for (int attempt = 1; attempt < NEGATIVE_REDRAW_ATTEMPTS && negative == positiveToken; attempt++)
-            {
-                negative = noise.Sample(this.Random);
-            }
-
-            return negative;
-        }
-
-        /// <summary>
-        /// Drops frequent tokens with the keep probability (sqrt(f / t) + 1) * t / f of the reference implementation
-        /// </summary>
-        private int[] Subsample(int[] sequence, long[] counts, long totalCount)
-        {
-            double threshold = this.settings.SubsamplingThreshold;
-            if (threshold <= 0)
-            {
-                return sequence;
-            }
-
-            List<int> kept = new List<int>(sequence.Length);
-            foreach (int token in sequence)
-            {
-                double frequency = (double)counts[token] / totalCount;
-                double keepProbability = (Math.Sqrt(frequency / threshold) + 1) * threshold / frequency;
-                if (keepProbability >= 1 || this.Random.NextDouble() < keepProbability)
-                {
-                    kept.Add(token);
-                }
-            }
-
-            return kept.Count == sequence.Length ? sequence : kept.ToArray();
         }
 
         private void ValidateTokens(int[] tokens, string parameterName)
@@ -387,39 +303,6 @@ namespace ANN.Net.Embeddings
         private static Random CreateRandom(int? seed)
         {
             return seed.HasValue ? new Random(seed.Value) : new Random(NetworkUtils.Rand.Next());
-        }
-
-        private static Quad Sigmoid(double logit)
-        {
-            return (Quad)(1.0 / (1.0 + Math.Exp(-logit)));
-        }
-
-        private static Quad CalculateLoss(Quad target, Quad score)
-        {
-            double probability = Math.Min(Math.Max((double)(float)score, LOG_EPSILON), 1 - LOG_EPSILON);
-            return (Quad)(-(target * Math.Log(probability) + (1 - target) * Math.Log(1 - probability)));
-        }
-
-        private static Quad CosineSimilarity(Quad[] first, Quad[] second)
-        {
-            double dot = 0;
-            double firstNorm = 0;
-            double secondNorm = 0;
-            for (int d = 0; d < first.Length; d++)
-            {
-                double a = first[d];
-                double b = second[d];
-                dot += a * b;
-                firstNorm += a * a;
-                secondNorm += b * b;
-            }
-
-            if (firstNorm == 0 || secondNorm == 0)
-            {
-                return 0;
-            }
-
-            return (Quad)(dot / Math.Sqrt(firstNorm * secondNorm));
         }
 
         private static void Validate(Word2VecSettings settings)
