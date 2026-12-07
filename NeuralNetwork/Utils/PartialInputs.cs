@@ -22,6 +22,25 @@ namespace ANN.Net
             return Supporting(network).PropagatePartial(values, defaults);
         }
 
+        /// <inheritdoc cref="ICompactPartialInputNetwork.PropagatePartial(Quad?[], IReadOnlyList{Quad})"/>
+        public static Quad[] PropagatePartial(this ICompactNetwork network, Quad?[] values, IReadOnlyList<Quad> defaults = null)
+        {
+            return Supporting(network).PropagatePartial(values, defaults);
+        }
+
+        /// <inheritdoc cref="ICompactPartialInputNetwork.PropagatePartial(IReadOnlyDictionary{int, Quad}, IReadOnlyList{Quad})"/>
+        public static Quad[] PropagatePartial(this ICompactNetwork network, IReadOnlyDictionary<int, Quad> values, IReadOnlyList<Quad> defaults = null)
+        {
+            return Supporting(network).PropagatePartial(values, defaults);
+        }
+
+        private static ICompactPartialInputNetwork Supporting(ICompactNetwork network)
+        {
+            ArgumentNullException.ThrowIfNull(network);
+            return network as ICompactPartialInputNetwork
+                ?? throw new NotSupportedException($"A {network.GetType().Name} needs every input; partial inputs work with compact graph networks");
+        }
+
         private static IPartialInputNetwork Supporting(INetwork network)
         {
             ArgumentNullException.ThrowIfNull(network);

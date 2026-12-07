@@ -11,7 +11,7 @@ namespace ANN.Net.Compact
     /// <summary>
     /// Runs a <see cref="GraphPlan"/>: one row of columns per sample, filled level by level
     /// </summary>
-    internal sealed class CompactGraphNetwork : ICompactNetwork
+    internal sealed class CompactGraphNetwork : ICompactNetwork, ICompactPartialInputNetwork
     {
         /// <summary>
         /// Samples computed together; their columns stay in the cache while every weight row is applied to all of them
@@ -177,10 +177,52 @@ namespace ANN.Net.Compact
             if (outputs.Length < OutputCount)
                 throw new ArgumentException($"Expected room for {OutputCount} outputs but found {outputs.Length}", nameof(outputs));
 
-            Run(inputs, inputCount, outputs, OutputCount, 1);
+            Run(inputs, ReadOnlySpan<bool>.Empty, inputCount, outputs, OutputCount, 1);
         }
 
-        public float[][] PropagateBatch(IReadOnlyList<float[]> inputs)
+        public Quad[] PropagatePartial(Quad?[] values, IReadOnlyList<Quad> defaults = null)
+        {
+            (Quad[] resolved, bool[] silent) = PartialInputs.Resolve(values, defaults, InputCount);
+            var inputs = new float[InputCount];
+            var present = new bool[InputCount];
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                inputs[i] = resolved[i];
+                present[i] = !silent[i];
+            }
+
+            var outputs = new float[OutputCount];
+            Run(inputs, present, inputCount, outputs, OutputCount, 1);
+            return Array.ConvertAll(outputs, x => (Quad)x);
+        }
+
+        public Quad[] PropagatePartial(IReadOnlyDictionary<int, Quad> values, IReadOnlyList<Quad> defaults = null)
+        {
+            return PropagatePartial(PartialInputs.FromIndexes(values, InputCount), defaults);
+        }
+
+        public void PropagatePartial(ReadOnlySpan<float> inputs, ReadOnlySpan<bool> present, Span<float> outputs)
+        {
+            if (inputs.Length != InputCount)
+                throw new ArgumentException($"Expected {InputCount} input values but found {inputs.Length}", nameof(inputs));
+            if (present.Length != InputCount)
+                throw new ArgumentException($"Expected {InputCount} flags but found {present.Length}", nameof(present));
+            if (outputs.Length < OutputCount)
+                throw new ArgumentException($"Expected room for {OutputCount} outputs but found {outputs.Length}", nameof(outputs));
+
+            Run(inputs, present, inputCount, outputs, OutputCount, 1);
+        }
+
+        public float[][] PropagateBatch(IReadOnlyList<float[]> inputs) => Batch(inputs, null);
+
+        public float[][] PropagatePartialBatch(IReadOnlyList<float[]> inputs, IReadOnlyList<bool[]> present)
+        {
+            ArgumentNullException.ThrowIfNull(present);
+            if (inputs != null && present.Count != inputs.Count) throw new ArgumentException("Every sample needs its flags", nameof(present));
+            return Batch(inputs, present);
+        }
+
+        private float[][] Batch(IReadOnlyList<float[]> inputs, IReadOnlyList<bool[]> present)
         {
             ArgumentNullException.ThrowIfNull(inputs);
             int count = inputs.Count;
@@ -191,16 +233,23 @@ namespace ANN.Net.Compact
             {
                 int first = block * BlockSize, size = Math.Min(BlockSize, count - first);
                 var packed = new float[size * inputCount];
+                bool[] flags = present == null ? null : new bool[size * inputCount];
                 for (int b = 0; b < size; b++)
                 {
                     float[] input = inputs[first + b] ?? throw new ArgumentException($"Sample {first + b} is null", nameof(inputs));
                     if (input.Length != inputCount)
                         throw new ArgumentException($"Sample {first + b} has {input.Length} values instead of {inputCount}", nameof(inputs));
                     input.CopyTo(packed, b * inputCount);
+
+                    if (flags == null) continue;
+                    bool[] sample = present[first + b];
+                    if (sample?.Length != inputCount)
+                        throw new ArgumentException($"Sample {first + b} needs {inputCount} flags", nameof(present));
+                    sample.CopyTo(flags, b * inputCount);
                 }
 
                 var outputs = new float[size * OutputCount];
-                Run(packed, inputCount, outputs, OutputCount, size);
+                Run(packed, flags, inputCount, outputs, OutputCount, size);
                 for (int b = 0; b < size; b++) results[first + b] = outputs.AsSpan(b * OutputCount, OutputCount).ToArray();
             }
 
@@ -214,7 +263,9 @@ namespace ANN.Net.Compact
         /// <paramref name="count"/> samples, sample b reading its inputs from b * <paramref name="inputStride"/> and
         /// writing its outputs from b * <paramref name="outputStride"/>
         /// </summary>
-        private void Run(ReadOnlySpan<float> inputs, int inputStride, Span<float> outputs, int outputStride, int count)
+        /// <param name="present">Whether each input of each sample (b * input count + i) has a value; empty when all have.
+        /// A missing input's column is 0, without normalization or activation</param>
+        private void Run(ReadOnlySpan<float> inputs, ReadOnlySpan<bool> present, int inputStride, Span<float> outputs, int outputStride, int count)
         {
             int needed = (width + gatherLength) * count;
             if (buffer == null || buffer.Length < needed) buffer = new float[needed];
@@ -228,16 +279,25 @@ namespace ANN.Net.Compact
                 Span<float> normalized = work.Slice(0, inputCount);
                 for (int i = 0; i < inputCount; i++) normalized[i] = inputMinimum == null ? input[i] : (input[i] - inputMinimum[i]) / inputRange[i];
 
+                ReadOnlySpan<bool> flags = present.IsEmpty ? present : present.Slice(b * inputCount, inputCount);
                 if (inputGroups.Length == 0)
                 {
                     normalized.CopyTo(row);
+                    for (int i = 0; i < flags.Length; i++)
+                    {
+                        if (!flags[i]) row[i] = 0;
+                    }
+
                     continue;
                 }
 
                 int column = 0;
                 foreach (InputGroup group in inputGroups)
                 {
-                    foreach (int position in group.Positions) row[column++] = group.Activation.Apply(normalized[position]);
+                    foreach (int position in group.Positions)
+                    {
+                        row[column++] = !flags.IsEmpty && !flags[position] ? 0 : group.Activation.Apply(normalized[position]);
+                    }
                 }
             }
 

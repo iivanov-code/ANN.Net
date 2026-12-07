@@ -846,6 +846,23 @@ backpropagation trains as usual: the weights of a silent input get no gradient, 
 that a silent input is the same as removing its connections, that neuron and matrix networks agree, that partial and
 full propagations do not disturb each other, and the gradients against finite differences.
 
+Compact graph networks (from `NetworkCompactor.Compact` of these networks, and `NetworkCompactor.CompactGraph`, which
+NEAT uses to evaluate genomes) support partial inputs too (`ICompactPartialInputNetwork`, also extension methods on
+`ICompactNetwork`), with the same meaning and the same outputs as the network they were made from. Besides the
+`Quad?[]` and dictionary forms they take a span of values with a span of flags, which allocates nothing, and batches:
+
+```csharp
+ICompactNetwork compact = NetworkCompactor.Compact(network);
+Quad[] output = compact.PropagatePartial(new Quad?[] { 0.7f, null, -1.5f, null });
+
+var fast = (ICompactPartialInputNetwork)compact;
+fast.PropagatePartial(inputs, present, outputs);                 // the values of missing inputs are ignored
+float[][] results = fast.PropagatePartialBatch(samples, flags);  // on several threads
+```
+
+A missing input's column is 0, so its weights add nothing, with 16-bit and 8-bit weights, after pruning and after
+saving and loading. Compact convolutional networks and compact transformers need every input.
+
 ## Networks of networks
 
 `NetworkFactory.BuildNested` builds a network whose nodes are whole networks: every node takes a vector, gives a
