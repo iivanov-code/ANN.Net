@@ -83,6 +83,9 @@ namespace ANN.Net
             if (network is Boltzmann.RestrictedBoltzmannMachine)
                 throw new NotSupportedException("Boltzmann machines cannot be exported to ONNX");
 
+            if (network is Hopfield.HopfieldNetwork or Hopfield.ModernHopfieldNetwork or Hopfield.HopfieldLayer)
+                throw new NotSupportedException("Hopfield networks cannot be exported to ONNX");
+
             if (network is Matrix.MatrixNetwork matrix)
                 return new Builder(GraphPlan.Create(matrix), "Exported from an ANN.Net matrix network", options).Build();
 

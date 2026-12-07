@@ -1042,6 +1042,45 @@ of its probability on them, against 3% before training), 197 of 200 generated sa
 completes a pattern from its first row. Gaussian machines learn real-valued clusters, and two stacked machines with a
 classifier fine-tune into a deep belief network that tells bars from stripes.
 
+## Hopfield networks
+
+Hopfield networks are associative memories: they store patterns and, given a noisy or partial version, return the
+stored pattern nearest to it.
+
+**Classic** (`NetworkFactory.BuildHopfieldNetwork`, Hopfield 1982): units of −1 and 1, every one connected to every
+other by a symmetric weight and none to itself. Patterns are stored in one go (Hebb's rule W += ppᵀ / N, or Storkey's
+rule, which fits more), and recall updates the units until they settle in a minimum of the energy E = −½ sᵀWs.
+Asynchronous recall (one unit at a time, random order) never raises the energy and always settles; synchronous recall
+updates all units at once and can swing between two states, which the result reports.
+
+```csharp
+IHopfieldNetwork memory = NetworkFactory.BuildHopfieldNetwork(new HopfieldNetworkSettings
+{
+    Size = 100, LearningRule = HopfieldLearningRule.Storkey, Update = HopfieldUpdate.Asynchronous
+});
+memory.Store(patterns);                                   // values above 0 count as 1, the others as -1
+
+HopfieldRecall recall = memory.Recall(noisyPattern);      // State, Converged, Sweeps, Energy
+HopfieldRecall completed = memory.Recall(partialPattern); // Quad?[]: known units stay clamped
+```
+
+**Modern** (`NetworkFactory.BuildModernHopfieldNetwork`, Ramsauer et al. 2020): a dense associative memory of
+real-valued patterns X that retrieves with ξ ← Xᵀ softmax(β X ξ), the update of attention. It stores exponentially many
+patterns in their size, usually retrieves in one step, and every step lowers its energy −lse(β, Xξ) / β + ½ ξᵀξ.
+`Attention(query)` shows which stored patterns a query matches; β sets how sharply.
+
+**Trainable Hopfield layer** (`NetworkFactory.BuildHopfieldLayer`): a vector network whose output is the retrieval
+Vᵀ softmax(β X ξ) from stored patterns X that learn by backpropagation, with values V = X or values of their own
+(`OutputSize`), for example as a learned memory or prototype layer inside a nested network.
+
+All three save and load and work in native builds; they cannot be compacted or exported to ONNX, and the two memories
+store patterns instead of training by backpropagation. The tests check the Hebbian weights, that asynchronous recall
+never raises the energy and synchronous recall can swing, recall from 15% noise and from half the units, and the
+capacity of 100 units: Hebb's rule recalls 10 of 10 patterns but at most 8 of 20 (it breaks down near 0.14 N),
+Storkey's rule recalls 20 of 20, and a modern network recalls at least 195 of 200 patterns from 20% noise. Modern
+retrieval matches the attention update computed directly and lowers the energy step by step; the layer's gradients
+match finite differences, and it learns to classify four clusters with one stored pattern per cluster.
+
 ## Spiking networks
 
 A spiking neuron sends no numbers, only spikes: it adds the weights of the synapses whose source fired to its membrane

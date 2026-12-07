@@ -146,6 +146,15 @@ namespace ANN.Net
                         MixtureOfExperts = MixtureOfExpertsSerializer.ToDocument(mixture)
                     };
 
+                case Hopfield.HopfieldNetwork classic:
+                    return HopfieldFile(HopfieldSerializer.ToDocument(classic));
+
+                case Hopfield.ModernHopfieldNetwork modern:
+                    return HopfieldFile(HopfieldSerializer.ToDocument(modern));
+
+                case Hopfield.HopfieldLayer hopfieldLayer:
+                    return HopfieldFile(HopfieldSerializer.ToDocument(hopfieldLayer));
+
                 case Boltzmann.RestrictedBoltzmannMachine machine:
                     return new NetworkDocument
                     {
@@ -313,6 +322,14 @@ namespace ANN.Net
             throw new NotSupportedException($"Saving a {synapse?.GetType().Name ?? "missing synapse"} is not supported");
         }
 
+        private static NetworkDocument HopfieldFile(HopfieldDocument hopfield) => new NetworkDocument
+        {
+            Format = FormatName,
+            Version = FormatVersion,
+            Kind = NetworkKind.Hopfield,
+            Hopfield = hopfield
+        };
+
         private static INetwork FromDocument(NetworkDocument document)
         {
             if (document == null || !string.Equals(document.Format, FormatName, StringComparison.Ordinal))
@@ -331,6 +348,9 @@ namespace ANN.Net
 
             if (document.Kind == NetworkKind.RestrictedBoltzmannMachine)
                 return BoltzmannSerializer.FromDocument(document.Boltzmann);
+
+            if (document.Kind == NetworkKind.Hopfield)
+                return (INetwork)HopfieldSerializer.FromDocument(document.Hopfield);
 
             List<NeuronDocument> neuronDocuments = document.Neurons ?? new List<NeuronDocument>();
             List<SynapseDocument> synapseDocuments = document.Synapses ?? new List<SynapseDocument>();

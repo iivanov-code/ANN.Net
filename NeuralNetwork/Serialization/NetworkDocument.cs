@@ -76,6 +76,11 @@ namespace ANN.Net.Serialization
         /// Weights and settings of a <see cref="NetworkKind.RestrictedBoltzmannMachine"/>
         /// </summary>
         public BoltzmannDocument Boltzmann { get; set; }
+
+        /// <summary>
+        /// Weights, patterns and settings of a <see cref="NetworkKind.Hopfield"/> network
+        /// </summary>
+        public HopfieldDocument Hopfield { get; set; }
     }
 
     internal enum NetworkKind
@@ -108,7 +113,12 @@ namespace ANN.Net.Serialization
         /// <summary>
         /// Restricted Boltzmann machine from <c>NetworkFactory.BuildRestrictedBoltzmannMachine</c>; stored in <see cref="NetworkDocument.Boltzmann"/>
         /// </summary>
-        RestrictedBoltzmannMachine = 5
+        RestrictedBoltzmannMachine = 5,
+
+        /// <summary>
+        /// Classic or modern Hopfield network or Hopfield layer; stored in <see cref="NetworkDocument.Hopfield"/>
+        /// </summary>
+        Hopfield = 6
     }
 
     internal sealed class NeuronDocument

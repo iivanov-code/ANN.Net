@@ -104,6 +104,33 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Builds a classic Hopfield network (Hopfield 1982): an associative memory that stores patterns of -1 and 1 in
+        /// one go and recalls the stored pattern nearest to a noisy or partial cue
+        /// </summary>
+        public static IHopfieldNetwork BuildHopfieldNetwork(HopfieldNetworkSettings settings)
+        {
+            return Hopfield.HopfieldNetwork.Build(settings);
+        }
+
+        /// <summary>
+        /// Builds a modern Hopfield network (Ramsauer et al. 2020): a dense associative memory of real-valued patterns
+        /// that retrieves with the update of attention and stores exponentially many patterns
+        /// </summary>
+        public static IModernHopfieldNetwork BuildModernHopfieldNetwork(ModernHopfieldNetworkSettings settings)
+        {
+            return Hopfield.ModernHopfieldNetwork.Build(settings);
+        }
+
+        /// <summary>
+        /// Builds a trainable Hopfield layer: a vector network that retrieves from stored patterns which learn by
+        /// backpropagation
+        /// </summary>
+        public static IHopfieldLayer BuildHopfieldLayer(HopfieldLayerSettings settings)
+        {
+            return Hopfield.HopfieldLayer.Build(settings);
+        }
+
+        /// <summary>
         /// Builds a restricted Boltzmann machine: an energy-based model of visible and hidden units, trained without labels
         /// by contrastive divergence, which generates and fills in data and gives features for other networks
         /// </summary>

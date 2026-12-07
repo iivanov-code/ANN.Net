@@ -50,6 +50,7 @@ namespace ANN.Net
             if (network is Nested.NestedNetwork) throw new NotSupportedException("Nested networks cannot be converted to spiking networks yet");
             if (network is Experts.MixtureOfExpertsNetwork) throw new NotSupportedException("Mixtures of experts cannot be converted to spiking networks yet");
             if (network is Boltzmann.RestrictedBoltzmannMachine) throw new NotSupportedException("Boltzmann machines cannot be converted to spiking networks");
+            if (network is Hopfield.HopfieldNetwork or Hopfield.ModernHopfieldNetwork or Hopfield.HopfieldLayer) throw new NotSupportedException("Hopfield networks cannot be converted to spiking networks");
 
             return network is Matrix.MatrixNetwork matrix ? GraphPlan.Create(matrix) : GraphPlan.Create(NetworkSerializer.ToDocument(network));
         }
