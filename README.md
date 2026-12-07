@@ -1042,6 +1042,48 @@ of its probability on them, against 3% before training), 197 of 200 generated sa
 completes a pattern from its first row. Gaussian machines learn real-valued clusters, and two stacked machines with a
 classifier fine-tune into a deep belief network that tells bars from stripes.
 
+## Self-organizing maps
+
+`NetworkFactory.BuildSelfOrganizingMap` builds a Kohonen self-organizing map: a grid of nodes, each with a prototype
+vector, that learns without labels to place similar inputs on neighbouring nodes. Training finds the best-matching unit
+(the nearest prototype) of every input and moves it and its grid neighbours towards the input, with a neighbourhood
+radius and a learning rate that shrink over training, so the map keeps the shape of the data: for clustering,
+visualizing high-dimensional data in two dimensions, and vector quantization.
+
+```csharp
+ISelfOrganizingMap map = NetworkFactory.BuildSelfOrganizingMap(new SelfOrganizingMapSettings
+{
+    InputSize = 3, Width = 20, Height = 15,
+    Topology = SomTopology.Hexagonal,           // or Rectangular
+    Toroidal = false,                           // wrap around at the edges
+    Neighborhood = SomNeighborhood.Gaussian,    // or Bubble
+    Initialization = SomInitialization.Linear,  // along the data's two main directions, or Random
+    Seed = 1,
+});
+
+map.TrainBatch(data, epochs: 30);     // batch SOM: deterministic, no learning rate, on all processors
+// or map.Train(data, epochs: 30);    // online Kohonen training
+
+int node = map.BestMatchingUnit(x);   // map.Coordinates(node), map.Propagate(x) = (x, y) on the grid
+Quad fit = map.QuantizationError(data);
+Quad order = map.TopographicError(data);
+Quad[] u = map.UMatrix();             // high values mark the borders between clusters
+
+map.Label(data, labels);              // every node takes the most common label of its samples
+int label = map.Classify(x);
+```
+
+The neighbourhood is e^(−d²/2σ²) or a bubble of radius σ over grid distances, with 4 neighbours per node on a
+rectangular grid and 6 on a hexagonal one, and the shortest way around on a torus. Radius and learning rate decay
+exponentially or linearly between their first and last values (`InitialRadius` 0 means half the larger side of the
+grid). Maps save and load with their labels and work in native builds; they are not trained by backpropagation and
+cannot be compacted or exported to ONNX.
+
+The tests check the grids, that the best-matching unit is the nearest prototype, and that an 8 × 8 map unfolds over
+uniform data online and in batches (topographic error 0.006 and 0.02, neighbouring prototypes four times closer than
+average), that a toroidal chain goes around ring-shaped data, that labelled nodes classify four clusters of colours
+and the U-matrix is four times higher at their borders, and that the linear start lies in the main plane of the data.
+
 ## Hopfield networks
 
 Hopfield networks are associative memories: they store patterns and, given a noisy or partial version, return the

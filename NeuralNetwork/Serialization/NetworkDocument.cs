@@ -81,6 +81,11 @@ namespace ANN.Net.Serialization
         /// Weights, patterns and settings of a <see cref="NetworkKind.Hopfield"/> network
         /// </summary>
         public HopfieldDocument Hopfield { get; set; }
+
+        /// <summary>
+        /// Grid, prototypes and labels of a <see cref="NetworkKind.SelfOrganizingMap"/>
+        /// </summary>
+        public SelfOrganizingMapDocument SelfOrganizingMap { get; set; }
     }
 
     internal enum NetworkKind
@@ -118,7 +123,12 @@ namespace ANN.Net.Serialization
         /// <summary>
         /// Classic or modern Hopfield network or Hopfield layer; stored in <see cref="NetworkDocument.Hopfield"/>
         /// </summary>
-        Hopfield = 6
+        Hopfield = 6,
+
+        /// <summary>
+        /// Self-organizing map from <c>NetworkFactory.BuildSelfOrganizingMap</c>; stored in <see cref="NetworkDocument.SelfOrganizingMap"/>
+        /// </summary>
+        SelfOrganizingMap = 7
     }
 
     internal sealed class NeuronDocument

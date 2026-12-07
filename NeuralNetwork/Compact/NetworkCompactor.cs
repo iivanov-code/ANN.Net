@@ -39,6 +39,9 @@ namespace ANN.Net
             if (network is Hopfield.HopfieldNetwork or Hopfield.ModernHopfieldNetwork or Hopfield.HopfieldLayer)
                 throw new NotSupportedException("Hopfield networks cannot be compacted");
 
+            if (network is Maps.SelfOrganizingMap)
+                throw new NotSupportedException("Self-organizing maps cannot be compacted");
+
             if (network is Matrix.MatrixNetwork matrix)
                 return new CompactGraphNetwork(GraphPlan.Create(matrix), options);
 

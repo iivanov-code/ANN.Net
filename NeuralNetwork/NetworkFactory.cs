@@ -104,6 +104,15 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Builds a self-organizing map (Kohonen 1982): a grid of prototypes that learns, without labels, to place similar
+        /// inputs on neighbouring nodes, for clustering, visualizing and quantizing data
+        /// </summary>
+        public static ISelfOrganizingMap BuildSelfOrganizingMap(SelfOrganizingMapSettings settings)
+        {
+            return Maps.SelfOrganizingMap.Build(settings);
+        }
+
+        /// <summary>
         /// Builds a classic Hopfield network (Hopfield 1982): an associative memory that stores patterns of -1 and 1 in
         /// one go and recalls the stored pattern nearest to a noisy or partial cue
         /// </summary>

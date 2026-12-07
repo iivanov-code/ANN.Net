@@ -86,6 +86,9 @@ namespace ANN.Net
             if (network is Hopfield.HopfieldNetwork or Hopfield.ModernHopfieldNetwork or Hopfield.HopfieldLayer)
                 throw new NotSupportedException("Hopfield networks cannot be exported to ONNX");
 
+            if (network is Maps.SelfOrganizingMap)
+                throw new NotSupportedException("Self-organizing maps cannot be exported to ONNX");
+
             if (network is Matrix.MatrixNetwork matrix)
                 return new Builder(GraphPlan.Create(matrix), "Exported from an ANN.Net matrix network", options).Build();
 

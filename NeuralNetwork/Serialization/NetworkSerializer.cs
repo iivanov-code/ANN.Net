@@ -146,6 +146,15 @@ namespace ANN.Net
                         MixtureOfExperts = MixtureOfExpertsSerializer.ToDocument(mixture)
                     };
 
+                case Maps.SelfOrganizingMap map:
+                    return new NetworkDocument
+                    {
+                        Format = FormatName,
+                        Version = FormatVersion,
+                        Kind = NetworkKind.SelfOrganizingMap,
+                        SelfOrganizingMap = SelfOrganizingMapSerializer.ToDocument(map)
+                    };
+
                 case Hopfield.HopfieldNetwork classic:
                     return HopfieldFile(HopfieldSerializer.ToDocument(classic));
 
@@ -348,6 +357,9 @@ namespace ANN.Net
 
             if (document.Kind == NetworkKind.RestrictedBoltzmannMachine)
                 return BoltzmannSerializer.FromDocument(document.Boltzmann);
+
+            if (document.Kind == NetworkKind.SelfOrganizingMap)
+                return SelfOrganizingMapSerializer.FromDocument(document.SelfOrganizingMap);
 
             if (document.Kind == NetworkKind.Hopfield)
                 return (INetwork)HopfieldSerializer.FromDocument(document.Hopfield);
