@@ -21,7 +21,7 @@ namespace ANN.Net
     /// every neuron lies on a path from an input to an output; the builder prunes everything else
     /// </summary>
     [Serializable]
-    internal class GraphNetwork : ANNetwork, IGraphNetwork
+    internal class GraphNetwork : ANNetwork, IGraphNetwork, IPartialInputNetwork
     {
         private readonly Network network;
         private readonly Dictionary<uint, ActiveSynapse> synapses;
@@ -61,6 +61,10 @@ namespace ANN.Net
         public IReadOnlyCollection<uint> HiddenNodeIds => hiddenNodeIds;
 
         public Quad[] Propagate(params Quad[] values) => network.Propagate(values);
+
+        public Quad[] PropagatePartial(Quad?[] values, IReadOnlyList<Quad> defaults = null) => network.PropagatePartial(values, defaults);
+
+        public Quad[] PropagatePartial(IReadOnlyDictionary<int, Quad> values, IReadOnlyList<Quad> defaults = null) => network.PropagatePartial(values, defaults);
 
         public Quad Backpropagate(params Quad[] targets) => network.Backpropagate(targets);
 

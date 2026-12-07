@@ -6,7 +6,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// <summary>
     /// Network built from a free-form graph description (see <c>NetworkFactory.BuildGraph</c>)
     /// </summary>
-    public interface IGraphNetwork : INetwork, IVectorNetwork
+    public interface IGraphNetwork : INetwork, IVectorNetwork, IPartialInputNetwork
     {
         /// <summary>
         /// Outputs for the input values; one method for <see cref="INetwork"/> and <see cref="IVectorNetwork"/>

@@ -821,6 +821,31 @@ foreach (LearningRateOptimizer optimizer in network.Optimizers) optimizer.Learni
 | One training step, Adam | 57 ms | 3.9 ms |
 | One propagation | 22 ms | 0.4 ms |
 
+### Partial inputs
+
+Feed-forward networks (`BuildFFN`), matrix networks and graph networks also propagate when only some inputs have a
+value, through `PropagatePartial` (`IPartialInputNetwork`, also an extension method on `INetwork`). Give one value per
+input with `null` for a missing one, or the values you have by input index:
+
+```csharp
+Quad[] output = network.PropagatePartial(new Quad?[] { 0.7f, null, -1.5f, null });
+Quad[] same = network.PropagatePartial(new Dictionary<int, Quad> { [0] = 0.7f, [2] = -1.5f });
+
+// or let missing inputs take a default, such as the mean of the training data
+Quad[] filled = network.PropagatePartial(new Quad?[] { 0.7f, null, -1.5f, null }, defaults: means);
+
+network.Backpropagate(targets);    // trains as usual
+```
+
+A missing input is silent: its neuron gives exactly 0, without normalization or activation, so its connections deliver
+nothing and the network computes as if the input had no connections. That is not the same as passing 0, which a
+sigmoid input or normalization turns into a signal. Every input neuron still fires, so neurons that wait for all their
+inputs fire as usual and nothing is left half collected for the next propagation. After a partial propagation,
+backpropagation trains as usual: the weights of a silent input get no gradient, and its input gradient is 0. With
+`defaults`, a missing input takes its default value, which is normalized and activated like any value. The tests check
+that a silent input is the same as removing its connections, that neuron and matrix networks agree, that partial and
+full propagations do not disturb each other, and the gradients against finite differences.
+
 ## Networks of networks
 
 `NetworkFactory.BuildNested` builds a network whose nodes are whole networks: every node takes a vector, gives a

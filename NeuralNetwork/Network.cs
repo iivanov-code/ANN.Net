@@ -15,8 +15,12 @@ using ANN.Net.Utils;
 namespace ANN.Net
 {
     [Serializable]
-    internal sealed class Network : ANNetwork, INetwork, IVectorNetwork
+    internal sealed class Network : ANNetwork, INetwork, IVectorNetwork, IPartialInputNetwork
     {
+        /// <summary>
+        /// Inputs that were silent in the last propagation; null when every input had a value
+        /// </summary>
+        private bool[] silentInputs;
         public IReadOnlyList<Tuple<Quad, Quad>> MinMaxValues { get; }
 
         private readonly bool shouldNormalize;
@@ -69,7 +73,7 @@ namespace ANN.Net
         /// <summary>
         /// Gradient of the loss with respect to every input value, from the last backpropagation
         /// </summary>
-        public Quad[] InputGradients => InputNeurons.OfType<InputNeuron>().Select(n => n.Gradient).ToArray();
+        public Quad[] InputGradients => InputNeurons.OfType<InputNeuron>().Select((n, i) => silentInputs?[i] == true ? 0 : n.Gradient).ToArray();
 
         public Quad[] Propagate(Quad[] values)
         {
@@ -79,12 +83,33 @@ namespace ANN.Net
             if (values.Length != inputsCount)
                 throw new ArgumentException($"Expected {inputsCount} input values but found {values.Length}", nameof(values));
 
+            return PropagateInputs(values, null);
+        }
+
+        public Quad[] PropagatePartial(Quad?[] values, IReadOnlyList<Quad> defaults = null)
+        {
+            (Quad[] resolved, bool[] silent) = PartialInputs.Resolve(values, defaults, InputSize);
+            return PropagateInputs(resolved, silent);
+        }
+
+        public Quad[] PropagatePartial(IReadOnlyDictionary<int, Quad> values, IReadOnlyList<Quad> defaults = null)
+        {
+            return PropagatePartial(PartialInputs.FromIndexes(values, InputSize), defaults);
+        }
+
+        /// <summary>
+        /// Every input neuron fires, so that every neuron after it hears from all its inputs; a silent one fires 0
+        /// without activation, which its synapses turn into 0 for every neuron they reach
+        /// </summary>
+        private Quad[] PropagateInputs(Quad[] values, bool[] silent)
+        {
+            silentInputs = silent;
             if (shouldNormalize)
             {
                 Quad[] normalizedValues = new Quad[values.Length];
                 for (int i = 0; i < values.Length; i++)
                 {
-                    normalizedValues[i] = NetworkUtils.Normalize(values[i], MinMaxValues[i].Item1, MinMaxValues[i].Item2);
+                    normalizedValues[i] = silent?[i] == true ? 0 : NetworkUtils.Normalize(values[i], MinMaxValues[i].Item1, MinMaxValues[i].Item2);
                 }
                 values = normalizedValues;
             }
@@ -93,7 +118,9 @@ namespace ANN.Net
             foreach (IInputNeuron neuron in InputNeurons)
             {
                 if (neuron is BiasNeuron) continue;
-                neuron.Propagate(new NeuronPropagateEventArgs(values[index++]));
+                bool quiet = silent?[index] == true;
+                neuron.Propagate(quiet ? new NeuronPropagateEventArgs(0) { ShouldActivate = false } : new NeuronPropagateEventArgs(values[index]));
+                index++;
             }
 
             // bias neurons have no inputs, so the network fires them itself on every propagation

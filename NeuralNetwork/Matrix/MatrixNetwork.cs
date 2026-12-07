@@ -23,6 +23,11 @@ namespace ANN.Net.Matrix
     [Serializable]
     internal sealed class MatrixNetwork : ANNetwork, IMatrixNetwork
     {
+        /// <summary>
+        /// Inputs that were silent in the last propagation; null when every input had a value
+        /// </summary>
+        private bool[] silentInputs;
+
         private readonly ILossFunction lossFunction;
         private readonly IActivationFunction inputFunction;
         private Quad[] inputPreActivations;
@@ -150,10 +155,32 @@ namespace ANN.Net.Matrix
             if (values.Length != InputCount)
                 throw new ArgumentException($"Expected {InputCount} input values but found {values.Length}", nameof(values));
 
+            return PropagateInputs(values, null);
+        }
+
+        public Quad[] PropagatePartial(Quad?[] values, IReadOnlyList<Quad> defaults = null)
+        {
+            (Quad[] resolved, bool[] silent) = PartialInputs.Resolve(values, defaults, InputCount);
+            return PropagateInputs(resolved, silent);
+        }
+
+        public Quad[] PropagatePartial(IReadOnlyDictionary<int, Quad> values, IReadOnlyList<Quad> defaults = null)
+        {
+            return PropagatePartial(PartialInputs.FromIndexes(values, InputCount), defaults);
+        }
+
+        /// <summary>
+        /// A silent input gives 0 without normalization or activation, so its weights add nothing
+        /// </summary>
+        private Quad[] PropagateInputs(Quad[] values, bool[] silent)
+        {
+            silentInputs = silent;
             var pre = new Quad[InputCount];
             var activated = new Quad[InputCount];
             for (int i = 0; i < InputCount; i++)
             {
+                if (silent?[i] == true) continue;
+
                 Quad value = ShouldNormalize ? NetworkUtils.Normalize(values[i], MinMaxValues[i].Item1, MinMaxValues[i].Item2) : values[i];
                 pre[i] = value;
                 activated[i] = inputFunction.Activation(ref value);
@@ -279,7 +306,7 @@ namespace ANN.Net.Matrix
             }
 
             // the input neurons report the gradient before their activation
-            InputGradients = gradient.Select((g, i) => g * inputFunction.Derivative(inputPreActivations[i])).ToArray();
+            InputGradients = gradient.Select((g, i) => silentInputs?[i] == true ? 0 : g * inputFunction.Derivative(inputPreActivations[i])).ToArray();
         }
     }
 }

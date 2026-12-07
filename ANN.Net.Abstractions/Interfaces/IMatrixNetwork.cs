@@ -9,7 +9,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// <c>NetworkFactory.BuildMatrixFFN</c> or converted with <c>NetworkFactory.ToMatrix</c>. It computes and trains
     /// exactly like the neuron-graph network of the same settings
     /// </summary>
-    public interface IMatrixNetwork : INetwork, IVectorNetwork
+    public interface IMatrixNetwork : INetwork, IVectorNetwork, IPartialInputNetwork
     {
         /// <summary>
         /// Outputs for the input values; one method for <see cref="INetwork"/> and <see cref="IVectorNetwork"/>
