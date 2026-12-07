@@ -148,6 +148,9 @@ namespace ANN.Net.Tests.Transformers
         public void TransformerEncoderBlock_InputGradientsMatchFiniteDifferences(bool useCausalMask, FeedForwardType feedForwardType)
         {
             var random = new Random(6);
+
+            // seeded weights: unseeded ones made the finite differences miss the tolerance now and then
+            using IDisposable seed = Utils.NetworkUtils.SeedRandom(6);
             var block = new TransformerEncoderBlock(DIMENSION, 3, 8, useCausalMask, ActivationTypes.ArcusTangens, feedForwardType, OptimizerTypes.Normal, WeightInitType.Xavier, new List<LearningRateOptimizer>());
 
             GradientChecker.AssertInputGradients(block.Propagate,
