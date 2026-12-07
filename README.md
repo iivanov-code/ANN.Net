@@ -998,6 +998,50 @@ send two regions of the input with different rules to different experts (99% of 
 own region), and that load balancing spreads the inputs again when the gate starts out sending all of them to one
 expert (that expert's share falls from 100% to 39%).
 
+## Restricted Boltzmann machines
+
+`NetworkFactory.BuildRestrictedBoltzmannMachine` builds a restricted Boltzmann machine (RBM): an energy-based model
+E(v, h) = −bᵀv − cᵀh − vᵀWh of visible units v and binary hidden units h, with one weight matrix that works in both
+directions and no connections within a group. It learns the distribution of its data without labels, generates new
+samples, fills in missing values, scores inputs by their free energy, and gives features for other networks.
+
+```csharp
+IRestrictedBoltzmannMachine rbm = NetworkFactory.BuildRestrictedBoltzmannMachine(new RestrictedBoltzmannMachineSettings
+{
+    VisibleCount = 784,
+    HiddenCount = 128,
+    VisibleType = VisibleUnitType.Binary,   // or Gaussian (variance 1) for standardized real values
+    GibbsSteps = 1,                         // CD-1
+    PersistentChains = 0,                   // more for persistent contrastive divergence
+    OptimizerType = OptimizerTypes.Momentum,
+    Seed = 1,
+});
+foreach (LearningRateOptimizer optimizer in rbm.Optimizers) optimizer.LearningRate = 0.1f;
+
+for (int epoch = 0; epoch < 50; epoch++) rbm.TrainBatch(images);   // returns the reconstruction error
+
+Quad[] features = rbm.HiddenProbabilities(image);   // p(h = 1 | v)
+Quad[] reconstruction = rbm.Reconstruct(image);
+Quad energy = rbm.FreeEnergy(image);                // lower = more likely: anomaly scores
+Quad[] sample = rbm.Generate(steps: 100);           // a Gibbs chain from random values
+Quad[] completed = rbm.FillIn(partialImage);        // Quad?[]: known values stay clamped, null ones are sampled
+```
+
+Training follows Hinton's practical guide: contrastive divergence (CD-k) starts the negative phase at every sample and
+uses visible probabilities with sampled hidden states, persistent contrastive divergence keeps fantasy chains running
+between updates, and the updates go through the usual optimizers. As a vector network the machine maps visible values to
+hidden probabilities and backpropagates like a sigmoid layer, so machines trained one after the other on each other's
+hidden probabilities stack into a deep belief network that fine-tunes as a whole, for example in a nested network with
+a classifier on top. Machines save and load (persistent chains start afresh), also inside nested networks; they cannot
+be compacted or exported to ONNX.
+
+The tests compare small machines with sums over every state: the free energy and the hidden probabilities, and the
+gradient of the log-likelihood, which persistent chains estimate almost exactly (cosine 0.999) and CD-1 in nearly the
+same direction (cosine 0.91). A machine of 16 hidden units learns the 14 bars-and-stripes patterns of 3 × 3 pixels (99%
+of its probability on them, against 3% before training), 197 of 200 generated samples are bars or stripes, and it
+completes a pattern from its first row. Gaussian machines learn real-valued clusters, and two stacked machines with a
+classifier fine-tune into a deep belief network that tells bars from stripes.
+
 ## Spiking networks
 
 A spiking neuron sends no numbers, only spikes: it adds the weights of the synapses whose source fired to its membrane

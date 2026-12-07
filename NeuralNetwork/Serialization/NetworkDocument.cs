@@ -71,6 +71,11 @@ namespace ANN.Net.Serialization
         /// Gate and experts of a <see cref="NetworkKind.MixtureOfExperts"/> network
         /// </summary>
         public MixtureOfExpertsDocument MixtureOfExperts { get; set; }
+
+        /// <summary>
+        /// Weights and settings of a <see cref="NetworkKind.RestrictedBoltzmannMachine"/>
+        /// </summary>
+        public BoltzmannDocument Boltzmann { get; set; }
     }
 
     internal enum NetworkKind
@@ -98,7 +103,12 @@ namespace ANN.Net.Serialization
         /// <summary>
         /// Mixture of experts from <c>NetworkFactory.BuildMixtureOfExperts</c>; stored in <see cref="NetworkDocument.MixtureOfExperts"/>
         /// </summary>
-        MixtureOfExperts = 4
+        MixtureOfExperts = 4,
+
+        /// <summary>
+        /// Restricted Boltzmann machine from <c>NetworkFactory.BuildRestrictedBoltzmannMachine</c>; stored in <see cref="NetworkDocument.Boltzmann"/>
+        /// </summary>
+        RestrictedBoltzmannMachine = 5
     }
 
     internal sealed class NeuronDocument

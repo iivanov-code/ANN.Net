@@ -80,6 +80,9 @@ namespace ANN.Net
             if (network is Experts.MixtureOfExpertsNetwork)
                 throw new NotSupportedException("Mixtures of experts cannot be exported to ONNX yet");
 
+            if (network is Boltzmann.RestrictedBoltzmannMachine)
+                throw new NotSupportedException("Boltzmann machines cannot be exported to ONNX");
+
             if (network is Matrix.MatrixNetwork matrix)
                 return new Builder(GraphPlan.Create(matrix), "Exported from an ANN.Net matrix network", options).Build();
 

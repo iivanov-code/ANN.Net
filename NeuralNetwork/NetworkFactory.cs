@@ -104,6 +104,15 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Builds a restricted Boltzmann machine: an energy-based model of visible and hidden units, trained without labels
+        /// by contrastive divergence, which generates and fills in data and gives features for other networks
+        /// </summary>
+        public static IRestrictedBoltzmannMachine BuildRestrictedBoltzmannMachine(RestrictedBoltzmannMachineSettings settings)
+        {
+            return Boltzmann.RestrictedBoltzmannMachine.Build(settings);
+        }
+
+        /// <summary>
         /// Builds a mixture of experts (Shazeer et al. 2017): a gate network scores the experts, the best
         /// <see cref="MixtureOfExpertsSettings.ExpertsPerInput"/> of them run, and their outputs are added with their
         /// gates as weights. Gate and experts are vector networks of any kind

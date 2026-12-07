@@ -33,6 +33,9 @@ namespace ANN.Net
             if (network is Experts.MixtureOfExpertsNetwork)
                 throw new NotSupportedException("Mixtures of experts cannot be compacted yet; compact the gate and the experts one by one");
 
+            if (network is Boltzmann.RestrictedBoltzmannMachine)
+                throw new NotSupportedException("Boltzmann machines cannot be compacted");
+
             if (network is Matrix.MatrixNetwork matrix)
                 return new CompactGraphNetwork(GraphPlan.Create(matrix), options);
 

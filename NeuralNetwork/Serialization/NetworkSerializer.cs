@@ -146,6 +146,15 @@ namespace ANN.Net
                         MixtureOfExperts = MixtureOfExpertsSerializer.ToDocument(mixture)
                     };
 
+                case Boltzmann.RestrictedBoltzmannMachine machine:
+                    return new NetworkDocument
+                    {
+                        Format = FormatName,
+                        Version = FormatVersion,
+                        Kind = NetworkKind.RestrictedBoltzmannMachine,
+                        Boltzmann = BoltzmannSerializer.ToDocument(machine)
+                    };
+
                 case Network n:
                     layered = n;
                     kind = NetworkKind.Layered;
@@ -319,6 +328,9 @@ namespace ANN.Net
 
             if (document.Kind == NetworkKind.MixtureOfExperts)
                 return MixtureOfExpertsSerializer.FromDocument(document.MixtureOfExperts, FromDocument);
+
+            if (document.Kind == NetworkKind.RestrictedBoltzmannMachine)
+                return BoltzmannSerializer.FromDocument(document.Boltzmann);
 
             List<NeuronDocument> neuronDocuments = document.Neurons ?? new List<NeuronDocument>();
             List<SynapseDocument> synapseDocuments = document.Synapses ?? new List<SynapseDocument>();
