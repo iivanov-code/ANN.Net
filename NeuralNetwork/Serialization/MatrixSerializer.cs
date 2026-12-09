@@ -27,6 +27,12 @@ namespace ANN.Net.Serialization
             };
 
             List<MatrixLayer> layers = network.Layers;
+            if (layers.Any(x => x.Dropout != null))
+            {
+                document.Dropout = layers.Take(layers.Count - 1)
+                    .Select(x => x.Dropout == null ? null : new DropoutDocument { Rate = x.Dropout.Rate, Seed = x.Dropout.Seed })
+                    .ToList();
+            }
 
             // neuron groups: the inputs, every hidden layer and the outputs, each followed by the bias neuron that feeds the next layer
             var starts = new int[layers.Count + 1];
@@ -78,7 +84,8 @@ namespace ANN.Net.Serialization
                             To = starts[l + 1] + j,
                             Weight = bias ? layer.Bias[j] : layer.Weights[(i * layer.Outputs) + j],
                             Optimizer = optimizer.Type,
-                            LearningRate = optimizer.LearningRate
+                            LearningRate = optimizer.LearningRate,
+                            WeightDecay = Utils.NetworkUtils.SavedWeightDecay(optimizer)
                         });
                     }
                 }
@@ -90,6 +97,26 @@ namespace ANN.Net.Serialization
             }
 
             return document;
+        }
+
+        /// <summary>
+        /// Gives the hidden layers of a loaded matrix network their saved dropout
+        /// </summary>
+        public static MatrixNetwork RestoreDropout(MatrixNetwork network, List<DropoutDocument> dropout)
+        {
+            if (dropout == null) return network;
+            if (dropout.Count != network.Layers.Count - 1)
+                throw new System.IO.InvalidDataException($"The network has {network.Layers.Count - 1} hidden layers but the file holds dropout for {dropout.Count}");
+
+            for (int l = 0; l < dropout.Count; l++)
+            {
+                if (dropout[l] == null) continue;
+                if (!(dropout[l].Rate >= 0 && dropout[l].Rate < 1)) throw new System.IO.InvalidDataException($"Invalid dropout rate {dropout[l].Rate}");
+
+                network.Layers[l].Dropout = new Utils.Dropout(dropout[l].Rate, dropout[l].Seed);
+            }
+
+            return network;
         }
     }
 }

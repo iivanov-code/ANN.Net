@@ -213,6 +213,10 @@ namespace ANN.Net.Compact
                         operations.Add(new TransposedConvolution(transposed));
                         break;
 
+                    case DropoutLayer:
+                        // inference passes every value unchanged
+                        break;
+
                     case ReshapeLayer:
                         // the values stay as they are; the next operation reads them with its own shape
                         break;

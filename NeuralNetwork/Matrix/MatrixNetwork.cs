@@ -33,6 +33,16 @@ namespace ANN.Net.Matrix
         private Quad[] inputPreActivations;
         private Quad[] inputValues;
         private BatchTrainer<MatrixNetwork> trainer;
+        private Convolutional.NetworkMode mode = new Convolutional.NetworkMode();
+
+        /// <summary>
+        /// Training mode (the default): the dropout of hidden layers drops values. Set to false for inference
+        /// </summary>
+        public bool Training
+        {
+            get => mode.Training;
+            set => mode.Training = value;
+        }
 
         internal MatrixNetwork(int inputCount, bool inputBias, ActivationTypes inputActivation, bool shouldNormalize, IReadOnlyList<Tuple<Quad, Quad>> minMax,
                                bool softMax, LossFunctionTypes lossType, LossOptions lossOptions)
@@ -192,7 +202,7 @@ namespace ANN.Net.Matrix
             Quad[] current = activated;
             foreach (MatrixLayer layer in Layers)
             {
-                current = layer.Propagate(current);
+                current = layer.Propagate(current, mode.Training);
             }
 
             Values = OutputValues(current);
@@ -212,8 +222,25 @@ namespace ANN.Net.Matrix
 
         public Quad Backpropagate(params Quad[] targets)
         {
+            List<ErrorResult> results = Results(targets);
+            MatrixLayer last = Layers[^1];
+
+            // the network learns what the loss asks for: its gradient goes back through the soft-max and every layer
+            Quad[] gradients = lossFunction.CalculateGradient(results);
+            BackpropagateLayers(OutputApplySoftMax ? GradientUtils.ThroughDivideBySum(gradients, last.Values) : (Quad[])gradients.Clone());
+            Errors = gradients;
+            return lossFunction.CalculateLoss(results);
+        }
+
+        public Quad Loss(params Quad[] targets) => lossFunction.CalculateLoss(Results(targets));
+
+        /// <summary>
+        /// The outputs of the last propagation with their targets, normalized as the outputs are
+        /// </summary>
+        private List<ErrorResult> Results(Quad[] targets)
+        {
             ArgumentNullException.ThrowIfNull(targets);
-            if (inputValues == null) throw new InvalidOperationException("Propagate must be called before Backpropagate");
+            if (inputValues == null) throw new InvalidOperationException("Propagate must be called first");
 
             MatrixLayer last = Layers[^1];
             if (targets.Length != last.Outputs)
@@ -230,11 +257,7 @@ namespace ANN.Net.Matrix
                 results.Add(new ErrorResult { Target = targets[i], Predicted = Values[i] });
             }
 
-            // the network learns what the loss asks for: its gradient goes back through the soft-max and every layer
-            Quad[] gradients = lossFunction.CalculateGradient(results);
-            BackpropagateLayers(OutputApplySoftMax ? GradientUtils.ThroughDivideBySum(gradients, last.Values) : (Quad[])gradients.Clone());
-            Errors = gradients;
-            return lossFunction.CalculateLoss(results);
+            return results;
         }
 
         /// <summary>
@@ -272,7 +295,10 @@ namespace ANN.Net.Matrix
 
         private MatrixNetwork Replicate(ReplicaContext context)
         {
-            var replica = new MatrixNetwork(InputCount, InputBias, InputActivation, ShouldNormalize, MinMaxValues, OutputApplySoftMax, LossType, LossOptions);
+            var replica = new MatrixNetwork(InputCount, InputBias, InputActivation, ShouldNormalize, MinMaxValues, OutputApplySoftMax, LossType, LossOptions)
+            {
+                mode = mode
+            };
             replica.Layers.AddRange(Layers.Select(x => x.Replicate(context)));
             return replica;
         }

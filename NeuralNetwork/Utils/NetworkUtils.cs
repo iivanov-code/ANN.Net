@@ -41,6 +41,39 @@ namespace ANN.Net.Utils
             return (Quad)(Rand.NextDouble() * 2 * limit - limit);
         }
 
+        /// <summary>
+        /// He (Kaiming) uniform initialization: U(-limit, limit) with limit = sqrt(6 / fanIn)
+        /// </summary>
+        public static Quad HeWeight(int fanIn)
+        {
+            double limit = System.Math.Sqrt(6.0 / fanIn);
+            return (Quad)(Rand.NextDouble() * 2 * limit - limit);
+        }
+
+        /// <summary>
+        /// The weight decay to save for <paramref name="optimizer"/>: null when it has none or the default of its type
+        /// </summary>
+        internal static float? SavedWeightDecay(object optimizer)
+        {
+            if (optimizer is not Abstractions.Optimizers.LearningRateOptimizer decaying) return null;
+
+            OptimizerTypes type = optimizer is ArrayOptimizer array ? array.Type : ((IOptimizer)optimizer).GetOptimizerType();
+            float standard = type == OptimizerTypes.AdamW ? AdamW.DefaultWeightDecay : 0;
+            return decaying.WeightDecay.Equals(standard) ? null : decaying.WeightDecay;
+        }
+
+        /// <summary>
+        /// Restores a saved weight decay, if any
+        /// </summary>
+        internal static void RestoreWeightDecay(object optimizer, float? weightDecay)
+        {
+            if (weightDecay == null || optimizer is not Abstractions.Optimizers.LearningRateOptimizer decaying) return;
+            if (!(weightDecay >= 0) || float.IsInfinity(weightDecay.Value))
+                throw new System.IO.InvalidDataException($"Invalid weight decay {weightDecay}");
+
+            decaying.WeightDecay = weightDecay.Value;
+        }
+
         public static Quad Normalize(Quad value, Quad minValue, Quad maxValue)
         {
             return (value - minValue) / (maxValue - minValue);
@@ -248,6 +281,9 @@ namespace ANN.Net.Utils
                 case OptimizerTypes.Adam:
                     return new Adam();
 
+                case OptimizerTypes.AdamW:
+                    return new AdamW();
+
                 case OptimizerTypes.AdaMax:
                     return new AdaMax();
 
@@ -277,6 +313,9 @@ namespace ANN.Net.Utils
             {
                 case Normal _:
                     return OptimizerTypes.Normal;
+
+                case AdamW _:
+                    return OptimizerTypes.AdamW;
 
                 case Adam _:
                     return OptimizerTypes.Adam;

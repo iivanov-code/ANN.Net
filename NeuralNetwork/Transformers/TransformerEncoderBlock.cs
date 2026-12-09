@@ -17,6 +17,9 @@ namespace ANN.Net.Transformers
         private readonly MultiHeadAttention attention;
         private readonly LayerNormalization feedForwardNormalization;
         private readonly IFeedForwardNetwork feedForward;
+        private readonly Convolutional.NetworkMode mode;
+        private readonly Utils.Dropout attentionDropout;
+        private readonly Utils.Dropout feedForwardDropout;
 
         public TransformerEncoderBlock(int modelDimension,
                                        int headsCount,
@@ -29,7 +32,9 @@ namespace ANN.Net.Transformers
                                        ICollection<LearningRateOptimizer> optimizers,
                                        int expertsCount = 8,
                                        int expertsPerToken = 2,
-                                       float loadBalancingWeight = 0.01f)
+                                       float loadBalancingWeight = 0.01f,
+                                       float dropout = 0,
+                                       Convolutional.NetworkMode mode = null)
         {
             this.attentionNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
             this.attention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask, optimizerType, initializationType, optimizers);
@@ -38,6 +43,11 @@ namespace ANN.Net.Transformers
                 ? new Experts.MixtureOfExpertsFeedForward(modelDimension, feedForwardDimension, expertsCount, expertsPerToken, loadBalancingWeight,
                                                           feedForwardActivationType, optimizerType, initializationType, optimizers)
                 : CreateFeedForward(feedForwardType, modelDimension, feedForwardDimension, feedForwardActivationType, optimizerType, initializationType, optimizers);
+
+            // after the weights, and nothing is drawn without dropout, so such a network keeps its weights
+            this.mode = mode ?? new Convolutional.NetworkMode();
+            this.attentionDropout = Utils.Dropout.Create(dropout);
+            this.feedForwardDropout = Utils.Dropout.Create(dropout);
         }
 
         private TransformerEncoderBlock(TransformerEncoderBlock master, ReplicaContext context)
@@ -46,6 +56,9 @@ namespace ANN.Net.Transformers
             this.attention = master.attention.Replicate(context);
             this.feedForwardNormalization = master.feedForwardNormalization.Replicate(context);
             this.feedForward = master.feedForward.Replicate(context);
+            this.mode = master.mode;
+            this.attentionDropout = master.attentionDropout?.Replicate(context);
+            this.feedForwardDropout = master.feedForwardDropout?.Replicate(context);
         }
 
         public TransformerEncoderBlock Replicate(ReplicaContext context) => new TransformerEncoderBlock(this, context);
@@ -61,9 +74,11 @@ namespace ANN.Net.Transformers
         public Quad[][] Propagate(Quad[][] inputs)
         {
             Quad[][] attended = this.attention.Propagate(this.attentionNormalization.Propagate(inputs));
+            if (this.attentionDropout != null) attended = this.attentionDropout.Apply(attended, this.mode.Training);
             Quad[][] residual = TransformerUtils.SequenceSum(inputs, attended);
 
             Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(residual));
+            if (this.feedForwardDropout != null) transformed = this.feedForwardDropout.Apply(transformed, this.mode.Training);
             return TransformerUtils.SequenceSum(residual, transformed);
         }
 
@@ -72,10 +87,12 @@ namespace ANN.Net.Transformers
         /// </summary>
         public Quad[][] Backpropagate(Quad[][] outputGradients)
         {
-            Quad[][] feedForwardGradients = this.feedForwardNormalization.Backpropagate(this.feedForward.Backpropagate(outputGradients));
+            Quad[][] transformedGradients = this.feedForwardDropout?.Backpropagate(outputGradients) ?? outputGradients;
+            Quad[][] feedForwardGradients = this.feedForwardNormalization.Backpropagate(this.feedForward.Backpropagate(transformedGradients));
             Quad[][] residualGradients = TransformerUtils.SequenceSum(outputGradients, feedForwardGradients);
 
-            Quad[][] attentionGradients = this.attentionNormalization.Backpropagate(this.attention.Backpropagate(residualGradients));
+            Quad[][] attendedGradients = this.attentionDropout?.Backpropagate(residualGradients) ?? residualGradients;
+            Quad[][] attentionGradients = this.attentionNormalization.Backpropagate(this.attention.Backpropagate(attendedGradients));
             return TransformerUtils.SequenceSum(residualGradients, attentionGradients);
         }
 

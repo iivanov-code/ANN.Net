@@ -28,8 +28,13 @@ namespace ANN.Net.Tests.Networks
             public ActivationTypes InputActivation { get; init; } = ActivationTypes.Identity;
             public LossFunctionTypes Loss { get; init; } = LossFunctionTypes.Squared;
 
+            /// <summary>
+            /// Weight decay of every optimizer; null keeps the default of the type
+            /// </summary>
+            public float? WeightDecay { get; init; }
+
             public override string ToString() =>
-                $"{Optimizer} normalize={Normalize} softmax={SoftMax} bias={InputBias}/{HiddenBias} layers={HiddenLayers} {Initialization} {InputActivation} {Loss}";
+                $"{Optimizer} normalize={Normalize} softmax={SoftMax} bias={InputBias}/{HiddenBias} layers={HiddenLayers} {Initialization} {InputActivation} {Loss} decay={WeightDecay}";
         }
 
         public static TheoryData<Case> Cases() => new TheoryData<Case>
@@ -42,6 +47,9 @@ namespace ANN.Net.Tests.Networks
             new Case { Optimizer = OptimizerTypes.Nadam, HiddenLayers = 0, Loss = LossFunctionTypes.Absolute },
             new Case { Optimizer = OptimizerTypes.Momentum, HiddenBias = false, SoftMax = true, Normalize = true },
             new Case { Optimizer = OptimizerTypes.AdaMax, InputBias = false, HiddenLayers = 1 },
+            new Case { Optimizer = OptimizerTypes.AdamW, Initialization = WeightInitType.He },
+            new Case { Optimizer = OptimizerTypes.Normal, WeightDecay = 0.2f, SoftMax = true },
+            new Case { Optimizer = OptimizerTypes.RMSprop, WeightDecay = 0.05f, Initialization = WeightInitType.He, HiddenBias = false },
         };
 
         private static NetworkSettings Settings(Case c, int seed = 7) => new NetworkSettings
@@ -87,9 +95,13 @@ namespace ANN.Net.Tests.Networks
             return NetworkFactory.BuildFFN(Settings(c, seed), hidden.Length == 0 ? null : hidden[0]);
         }
 
-        private static void SetLearningRate(IEnumerable<LearningRateOptimizer> optimizers, float rate)
+        private static void SetLearningRate(IEnumerable<LearningRateOptimizer> optimizers, float rate, float? weightDecay = null)
         {
-            foreach (LearningRateOptimizer optimizer in optimizers) optimizer.LearningRate = rate;
+            foreach (LearningRateOptimizer optimizer in optimizers)
+            {
+                optimizer.LearningRate = rate;
+                if (weightDecay.HasValue) optimizer.WeightDecay = weightDecay.Value;
+            }
         }
 
         private static Quad[][] Samples(int count, int seed, int width)
@@ -128,8 +140,8 @@ namespace ANN.Net.Tests.Networks
         {
             INetwork graph = Graph(c);
             IMatrixNetwork matrix = NetworkFactory.BuildMatrixFFN(Settings(c), Hidden(c));
-            SetLearningRate(((Network)graph).Optimizers, 0.05f);
-            SetLearningRate(matrix.Optimizers, 0.05f);
+            SetLearningRate(((Network)graph).Optimizers, 0.05f, c.WeightDecay);
+            SetLearningRate(matrix.Optimizers, 0.05f, c.WeightDecay);
 
             TrainTogether(graph, matrix, 40);
         }
@@ -139,7 +151,7 @@ namespace ANN.Net.Tests.Networks
         public void ToMatrix_CopiesTheWeightsOfATrainedNetwork(Case c)
         {
             INetwork graph = Graph(c);
-            SetLearningRate(((Network)graph).Optimizers, 0.05f);
+            SetLearningRate(((Network)graph).Optimizers, 0.05f, c.WeightDecay);
             Quad[][] inputs = Samples(4, 5, 4);
             foreach (Quad[] input in inputs)
             {
@@ -149,6 +161,7 @@ namespace ANN.Net.Tests.Networks
 
             IMatrixNetwork matrix = NetworkFactory.ToMatrix(graph);
             Assert.All(matrix.Optimizers, x => Assert.Equal(0.05f, (float)x.LearningRate));
+            Assert.All(matrix.Optimizers, x => Assert.Equal(((Network)graph).Optimizers.First().WeightDecay, x.WeightDecay));
 
             foreach (Quad[] input in inputs)
             {
@@ -174,8 +187,8 @@ namespace ANN.Net.Tests.Networks
         {
             INetwork graph = Graph(c);
             IMatrixNetwork matrix = NetworkFactory.BuildMatrixFFN(Settings(c), Hidden(c));
-            SetLearningRate(((Network)graph).Optimizers, 0.03f);
-            SetLearningRate(matrix.Optimizers, 0.03f);
+            SetLearningRate(((Network)graph).Optimizers, 0.03f, c.WeightDecay);
+            SetLearningRate(matrix.Optimizers, 0.03f, c.WeightDecay);
 
             // same weights, layers and optimizers: the graph network loads from the matrix network's file
             using var stream = new MemoryStream();
@@ -185,13 +198,14 @@ namespace ANN.Net.Tests.Networks
 
             IMatrixNetwork loadedMatrix = Assert.IsAssignableFrom<IMatrixNetwork>(loaded);
             Assert.All(loadedMatrix.Optimizers, x => Assert.Equal(0.03f, (float)x.LearningRate));
+            Assert.All(loadedMatrix.Optimizers, x => Assert.Equal(matrix.Optimizers.First().WeightDecay, x.WeightDecay));
 
             Serialization.NetworkDocument fromGraph = NetworkSerializer.ToDocument(graph);
             Serialization.NetworkDocument fromMatrix = NetworkSerializer.ToDocument(matrix);
             Assert.Equal(fromGraph.Neurons.Select(x => (x.Type, x.Activation, x.ApplyActivation, string.Join(",", x.Inputs ?? new List<int>()))),
                          fromMatrix.Neurons.Select(x => (x.Type, x.Activation, x.ApplyActivation, string.Join(",", x.Inputs ?? new List<int>()))));
-            Assert.Equal(fromGraph.Synapses.Select(x => (x.From, x.To, BitConverter.SingleToInt32Bits(x.Weight), x.Optimizer, x.LearningRate, x.Recurrent)),
-                         fromMatrix.Synapses.Select(x => (x.From, x.To, BitConverter.SingleToInt32Bits(x.Weight), x.Optimizer, x.LearningRate, x.Recurrent)));
+            Assert.Equal(fromGraph.Synapses.Select(x => (x.From, x.To, BitConverter.SingleToInt32Bits(x.Weight), x.Optimizer, x.LearningRate, x.WeightDecay, x.Recurrent)),
+                         fromMatrix.Synapses.Select(x => (x.From, x.To, BitConverter.SingleToInt32Bits(x.Weight), x.Optimizer, x.LearningRate, x.WeightDecay, x.Recurrent)));
             Assert.Equal(fromGraph.InputLayer, fromMatrix.InputLayer);
             Assert.Equal(fromGraph.HiddenLayers, fromMatrix.HiddenLayers);
             Assert.Equal(fromGraph.OutputLayer, fromMatrix.OutputLayer);

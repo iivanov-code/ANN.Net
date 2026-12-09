@@ -31,5 +31,12 @@ namespace ANN.Net.Abstractions.Settings
         /// <see cref="CommonLayerSettings.NeuronsCount"/> is ignored
         /// </summary>
         public int FiltersCount { get; set; } = 1;
+
+        /// <summary>
+        /// Inverted dropout of the layer's values while the network trains: every value is set to 0 with this
+        /// probability, in [0, 1), and the others are scaled by 1 / (1 - rate). 0 (the default) turns it off. Supported
+        /// by <c>NetworkFactory.BuildMatrixFFN</c>, whose <c>Training</c> property turns it off for inference
+        /// </summary>
+        public float Dropout { get; set; }
     }
 }

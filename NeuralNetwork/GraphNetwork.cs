@@ -68,6 +68,8 @@ namespace ANN.Net
 
         public Quad Backpropagate(params Quad[] targets) => network.Backpropagate(targets);
 
+        public Quad Loss(params Quad[] targets) => network.Loss(targets);
+
         public int InputSize => network.InputSize;
 
         public int OutputSize => network.OutputSize;

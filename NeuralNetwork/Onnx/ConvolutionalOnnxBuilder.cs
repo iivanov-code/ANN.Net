@@ -88,6 +88,10 @@ namespace ANN.Net.Onnx
                     });
                     return OnnxActivations.Apply(graph, value, transposed.ActivationType);
 
+                case DropoutLayer:
+                    // inference passes every value unchanged
+                    return value;
+
                 case ReshapeLayer reshape:
                     flat = false;
                     return Reshape(value, reshape.OutputShape);

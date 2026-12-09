@@ -87,5 +87,13 @@ namespace ANN.Net.Abstractions.Settings
         /// Seed of the initial weights; the same seed builds the same network. Null draws them from a shared random source
         /// </summary>
         public int? Seed { get; set; }
+
+        /// <summary>
+        /// Inverted dropout of the attention and feed-forward outputs of every block before they are added to the
+        /// residual stream, while the network trains: every value is set to 0 with this probability, in [0, 1), and the
+        /// others are scaled by 1 / (1 - rate). 0 (the default) turns it off. The network is an
+        /// <see cref="Interfaces.ITrainingMode"/>; set <c>Training</c> to false for inference
+        /// </summary>
+        public float Dropout { get; set; }
     }
 }

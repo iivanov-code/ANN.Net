@@ -9,7 +9,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// image as a flat array of <see cref="InputChannels"/> x <see cref="InputHeight"/> x <see cref="InputWidth"/> values in
     /// channel, row, column order; <see cref="INetwork.Backpropagate"/> trains on that image and returns its loss
     /// </summary>
-    public interface IConvolutionalNetwork : INetwork, IVectorNetwork
+    public interface IConvolutionalNetwork : INetwork, IVectorNetwork, ITrainingMode
     {
         /// <summary>
         /// Outputs for the input values; one method for <see cref="INetwork"/> and <see cref="IVectorNetwork"/>
@@ -36,12 +36,6 @@ namespace ANN.Net.Abstractions.Interfaces
         int OutputDimension { get; }
 
         bool OutputApplySoftMax { get; }
-
-        /// <summary>
-        /// Training mode (the default): batch normalization uses the statistics of the current image and updates its
-        /// running averages. Set to false for inference, where the running averages are used, as in an ONNX export
-        /// </summary>
-        bool Training { get; set; }
 
         /// <summary>
         /// One step of mini-batch gradient descent on several threads: the gradients of all images are computed with

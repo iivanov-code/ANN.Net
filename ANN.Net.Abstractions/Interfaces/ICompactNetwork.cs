@@ -7,7 +7,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// <summary>
     /// Inference-only copy of a trained network that keeps nothing but its weights in flat arrays, built by
     /// <c>NetworkCompactor.Compact</c>. It computes what the original computes (convolutional networks as with
-    /// <see cref="IConvolutionalNetwork.Training"/> set to false), keeps no state between calls and can therefore be
+    /// <see cref="ITrainingMode.Training"/> set to false), keeps no state between calls and can therefore be
     /// used from several threads at once
     /// </summary>
     public interface ICompactNetwork

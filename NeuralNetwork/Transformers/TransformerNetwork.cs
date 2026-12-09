@@ -13,7 +13,7 @@ namespace ANN.Net.Transformers
     /// a stack of <see cref="TransformerEncoderBlock"/>s, a final normalization and an output projection
     /// </summary>
     [Serializable]
-    internal sealed class TransformerNetwork : ISequenceNetwork
+    internal sealed class TransformerNetwork : ISequenceNetwork, ITrainingMode
     {
         private const double LOG_EPSILON = 1e-7;
 
@@ -23,6 +23,7 @@ namespace ANN.Net.Transformers
         private readonly List<TransformerEncoderBlock> blocks;
         private readonly LayerNormalization outputNormalization;
         private readonly LinearProjection outputProjection;
+        private readonly Convolutional.NetworkMode mode;
 
         public TransformerNetwork(TransformerSettings settings)
         {
@@ -30,6 +31,7 @@ namespace ANN.Net.Transformers
             Validate(settings);
 
             this.settings = settings;
+            this.mode = new Convolutional.NetworkMode();
             this.Optimizers = new List<LearningRateOptimizer>();
             using IDisposable seed = Utils.NetworkUtils.SeedRandom(settings.Seed);
 
@@ -55,7 +57,9 @@ namespace ANN.Net.Transformers
                                                             this.Optimizers,
                                                             settings.ExpertsCount,
                                                             settings.ExpertsPerToken,
-                                                            settings.LoadBalancingWeight));
+                                                            settings.LoadBalancingWeight,
+                                                            settings.Dropout,
+                                                            this.mode));
             }
 
             this.outputNormalization = new LayerNormalization(settings.ModelDimension, settings.OptimizerType, this.Optimizers);
@@ -70,6 +74,7 @@ namespace ANN.Net.Transformers
         private TransformerNetwork(TransformerNetwork master, ReplicaContext context)
         {
             this.settings = master.settings;
+            this.mode = master.mode;
             this.Optimizers = new List<LearningRateOptimizer>();
             this.inputProjection = master.inputProjection.Replicate(context);
             this.positionalEncodings = master.positionalEncodings;
@@ -98,6 +103,15 @@ namespace ANN.Net.Transformers
         }
 
         internal TransformerSettings Settings => this.settings;
+
+        /// <summary>
+        /// Training mode (the default): dropout drops values. Set to false for inference
+        /// </summary>
+        public bool Training
+        {
+            get => this.mode.Training;
+            set => this.mode.Training = value;
+        }
 
         internal LinearProjection InputProjection => this.inputProjection;
 
@@ -248,6 +262,7 @@ namespace ANN.Net.Transformers
             if (settings.LayersCount < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.LayersCount));
             if (settings.OutputDimension < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.OutputDimension));
             if (settings.MaxSequenceLength < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.MaxSequenceLength));
+            if (!(settings.Dropout >= 0 && settings.Dropout < 1)) throw new ArgumentException("Must be in [0, 1)", nameof(settings.Dropout));
             if (settings.ModelDimension % settings.HeadsCount != 0)
                 throw new ArgumentException("Model dimension must be divisible by the heads count", nameof(settings.HeadsCount));
             if (settings.FeedForwardType == Abstractions.Enums.FeedForwardType.MixtureOfExperts)

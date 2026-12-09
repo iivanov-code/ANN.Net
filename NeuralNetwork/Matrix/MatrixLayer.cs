@@ -50,6 +50,7 @@ namespace ANN.Net.Matrix
             Bias = master.Bias;
             WeightOptimizer = context.Link(master.WeightOptimizer, master.Weights);
             BiasOptimizer = master.Bias == null ? null : context.Link(master.BiasOptimizer, master.Bias);
+            Dropout = master.Dropout?.Replicate(context);
         }
 
         public MatrixLayer Replicate(ReplicaContext context) => new MatrixLayer(this, context);
@@ -79,6 +80,11 @@ namespace ANN.Net.Matrix
 
         public ArrayOptimizer BiasOptimizer { get; }
 
+        /// <summary>
+        /// Dropout of the layer's values in training, or null
+        /// </summary>
+        public Dropout Dropout { get; set; }
+
         public Quad[] PreActivations { get; private set; }
 
         public Quad[] Values { get; private set; }
@@ -86,6 +92,9 @@ namespace ANN.Net.Matrix
         public static MatrixLayer Create(int inputs, bool bias, bool activate, CommonLayerSettings settings, ICollection<LearningRateOptimizer> optimizers)
         {
             var layer = new MatrixLayer(inputs, bias, settings.NeuronsCount, settings.ActivationType, activate, settings.OptimizerType, settings.OptimizerType, optimizers);
+            float dropout = settings is HiddenLayerSettings hidden ? hidden.Dropout : 0;
+            if (!(dropout >= 0 && dropout < 1)) throw new ArgumentOutOfRangeException(nameof(settings), dropout, "The dropout rate must be in [0, 1)");
+
             int fanIn = inputs + (bias ? 1 : 0);
             int outputs = settings.NeuronsCount;
 
@@ -98,6 +107,7 @@ namespace ANN.Net.Matrix
                     {
                         WeightInitType.Random => NetworkUtils.RandomWeight(),
                         WeightInitType.Xavier => NetworkUtils.GlorotWeight(fanIn, settings.NeuronsCount),
+                        WeightInitType.He => NetworkUtils.HeWeight(fanIn),
                         _ => throw new ArgumentException($"Unknown initialization {settings.InitializationType}", nameof(settings))
                     };
 
@@ -106,6 +116,8 @@ namespace ANN.Net.Matrix
                 }
             }
 
+            // after the weights, so a network without dropout draws the same weights as before
+            layer.Dropout = Dropout.Create(dropout);
             return layer;
         }
 
@@ -126,12 +138,17 @@ namespace ANN.Net.Matrix
 
             List<BaseSynapse> weights = synapses.Where(x => !ReferenceEquals(x.Input, previousBias)).ToList();
             List<BaseSynapse> biases = synapses.Where(x => ReferenceEquals(x.Input, previousBias)).ToList();
-            (OptimizerTypes weightType, float weightRate) = CommonOptimizer(weights);
-            (OptimizerTypes biasType, float biasRate) = biases.Count > 0 ? CommonOptimizer(biases) : (weightType, weightRate);
+            (OptimizerTypes weightType, float weightRate, float weightDecay) = CommonOptimizer(weights);
+            (OptimizerTypes biasType, float biasRate, float biasDecay) = biases.Count > 0 ? CommonOptimizer(biases) : (weightType, weightRate, weightDecay);
 
             var layer = new MatrixLayer(previous.Count, previousBias != null, neurons.Count, activation, activate, weightType, biasType, optimizers);
             layer.WeightOptimizer.LearningRate = weightRate;
-            if (layer.BiasOptimizer != null) layer.BiasOptimizer.LearningRate = biasRate;
+            layer.WeightOptimizer.WeightDecay = weightDecay;
+            if (layer.BiasOptimizer != null)
+            {
+                layer.BiasOptimizer.LearningRate = biasRate;
+                layer.BiasOptimizer.WeightDecay = biasDecay;
+            }
 
             var index = new Dictionary<INeuron, int>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < previous.Count; i++) index.Add(previous[i], i);
@@ -161,15 +178,18 @@ namespace ANN.Net.Matrix
             return layer;
         }
 
-        private static (OptimizerTypes Type, float LearningRate) CommonOptimizer(List<BaseSynapse> synapses)
+        private static (OptimizerTypes Type, float LearningRate, float WeightDecay) CommonOptimizer(List<BaseSynapse> synapses)
         {
             OptimizerTypes type = synapses[0].Optimizer.GetOptimizerType();
             float rate = RateOf(synapses[0].Optimizer);
-            if (synapses.Any(x => x.Optimizer.GetOptimizerType() != type || !RateOf(x.Optimizer).Equals(rate)))
-                throw new NotSupportedException("Matrix networks need one optimizer type and learning rate for the weights and one for the biases of a layer");
+            float decay = DecayOf(synapses[0].Optimizer);
+            if (synapses.Any(x => x.Optimizer.GetOptimizerType() != type || !RateOf(x.Optimizer).Equals(rate) || !DecayOf(x.Optimizer).Equals(decay)))
+                throw new NotSupportedException("Matrix networks need one optimizer type, learning rate and weight decay for the weights and one for the biases of a layer");
 
-            return (type, rate);
+            return (type, rate, decay);
         }
+
+        private static float DecayOf(IOptimizer optimizer) => optimizer is LearningRateOptimizer withDecay ? withDecay.WeightDecay : 0;
 
         private static float RateOf(IOptimizer optimizer) => optimizer is LearningRateOptimizer withRate ? withRate.LearningRate : 0;
 
@@ -179,7 +199,8 @@ namespace ANN.Net.Matrix
         [NonSerialized]
         private Quad[] rowGradientBuffer;
 
-        public Quad[] Propagate(Quad[] input)
+        /// <param name="training">Whether dropout drops values</param>
+        public Quad[] Propagate(Quad[] input, bool training = false)
         {
             // row by row: every sum still adds its products in input order, then the bias, as a neuron does
             var pre = new Quad[Outputs];
@@ -200,8 +221,8 @@ namespace ANN.Net.Matrix
             }
 
             PreActivations = pre;
-            Values = values;
-            return values;
+            Values = Dropout == null ? values : Dropout.Apply(values, training);
+            return Values;
         }
 
         /// <summary>
@@ -210,6 +231,8 @@ namespace ANN.Net.Matrix
         /// </summary>
         public Quad[] Backpropagate(Quad[] valueGradient, Quad[] input)
         {
+            if (Dropout != null) valueGradient = Dropout.Backpropagate(valueGradient);
+
             var delta = new Quad[Outputs];
             for (int j = 0; j < Outputs; j++)
             {

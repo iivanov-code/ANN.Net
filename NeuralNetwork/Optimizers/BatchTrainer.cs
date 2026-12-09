@@ -22,6 +22,16 @@ namespace ANN.Net.Optimizers
     {
         private readonly List<(ArrayOptimizer Master, ArrayOptimizer Collector, TensorValues Values)> links = new List<(ArrayOptimizer, ArrayOptimizer, TensorValues)>();
 
+        public ReplicaContext(int index = 0)
+        {
+            Index = index;
+        }
+
+        /// <summary>
+        /// Position of the replica among the replicas of its network; replica i always trains chunk i of a batch
+        /// </summary>
+        public int Index { get; }
+
         public IReadOnlyList<(ArrayOptimizer Master, ArrayOptimizer Collector, TensorValues Values)> Links => links;
 
         /// <summary>
@@ -141,7 +151,7 @@ namespace ANN.Net.Optimizers
             int chunks = (samples + options.ChunkSize - 1) / options.ChunkSize;
             while (replicas.Count < chunks)
             {
-                var context = new ReplicaContext();
+                var context = new ReplicaContext(replicas.Count);
                 replicas.Add((createReplica(context), context));
             }
 

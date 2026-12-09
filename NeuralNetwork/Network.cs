@@ -145,6 +145,22 @@ namespace ANN.Net
 
         public Quad Backpropagate(Quad[] targets)
         {
+            List<ErrorResult> results = Results(targets);
+
+            // the network learns what the loss asks for: its gradient goes back through the soft-max and every layer
+            Quad[] gradients = this.lossFunction.CalculateGradient(results);
+            this.BackpropagateGradient(gradients);
+            gradients.CopyTo(this.Errors, 0);
+            return this.lossFunction.CalculateLoss(results);
+        }
+
+        public Quad Loss(params Quad[] targets) => this.lossFunction.CalculateLoss(Results(targets));
+
+        /// <summary>
+        /// The outputs of the last propagation with their targets, normalized as the outputs are
+        /// </summary>
+        private List<ErrorResult> Results(Quad[] targets)
+        {
             if (targets == null) throw new ArgumentNullException(nameof(targets));
             if (targets.Length != OutputNeurons.Count)
                 throw new ArgumentException($"Expected {OutputNeurons.Count} targets but found {targets.Length}", nameof(targets));
@@ -166,11 +182,7 @@ namespace ANN.Net
                 results.Add(new ErrorResult { Target = targets[i], Predicted = values[i] });
             }
 
-            // the network learns what the loss asks for: its gradient goes back through the soft-max and every layer
-            Quad[] gradients = this.lossFunction.CalculateGradient(results);
-            this.BackpropagateGradient(gradients);
-            gradients.CopyTo(this.Errors, 0);
-            return this.lossFunction.CalculateLoss(results);
+            return results;
         }
 
         public int InputSize => InputNeurons.Count(n => n is not BiasNeuron);

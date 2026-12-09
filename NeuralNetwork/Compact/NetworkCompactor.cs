@@ -16,7 +16,7 @@ namespace ANN.Net
         /// <summary>
         /// Inference-only copy of a network from <c>NetworkFactory.BuildFFN</c> (without recurrent connections),
         /// <c>BuildGraph</c> or <c>BuildConvolutional</c>. The copy computes what the network computes (convolutional
-        /// networks as with <see cref="IConvolutionalNetwork.Training"/> set to false); later training of the network
+        /// networks as with <see cref="ITrainingMode.Training"/> set to false); later training of the network
         /// does not change it. Once the original network is no longer referenced, its memory is freed
         /// </summary>
         /// <param name="options">Number format of the weights; 32-bit floats when null</param>

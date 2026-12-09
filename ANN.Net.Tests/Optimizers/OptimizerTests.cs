@@ -35,9 +35,12 @@ namespace ANN.Net.Tests.Optimizers
         {
             double m = 0, v = 0, maxV = 0;
             int t = 0;
+            Func<double, double, double> adam = type == OptimizerTypes.AdamW ? Reference(OptimizerTypes.Adam, lr) : null;
 
             return type switch
             {
+                // torch.optim.AdamW: the weight shrinks by lr * weight_decay of itself, then Adam updates it
+                OptimizerTypes.AdamW => (g, w) => adam(g, w * (1 - (lr * ANN.Net.Optimizers.AdamW.DefaultWeightDecay))),
                 OptimizerTypes.Normal => (g, w) => w - (lr * g),
                 OptimizerTypes.Momentum => (g, w) => { v = (Beta1 * v) + (lr * g); return w - v; },
                 OptimizerTypes.Nesterov => (g, w) => { v = (Beta1 * v) + g; return w - (lr * (g + (Beta1 * v))); },

@@ -39,7 +39,8 @@ namespace ANN.Net.Serialization
         GlobalAveragePooling = 4,
         Residual = 5,
         TransposedConvolution = 6,
-        Reshape = 7
+        Reshape = 7,
+        Dropout = 8
     }
 
     internal sealed class ConvolutionalLayerDocument
@@ -80,6 +81,14 @@ namespace ANN.Net.Serialization
         // dense
         public int? NeuronsCount { get; set; }
 
+        // dropout
+        public float? Rate { get; set; }
+
+        /// <summary>
+        /// Seed of the dropout masks
+        /// </summary>
+        public ulong? Seed { get; set; }
+
         /// <summary>
         /// Convolution and dense weights; the gamma of batch normalization
         /// </summary>
@@ -113,6 +122,11 @@ namespace ANN.Net.Serialization
         /// Learning rate of the layer's optimizer
         /// </summary>
         public float? LearningRate { get; set; }
+
+        /// <summary>
+        /// Decoupled weight decay of the layer's optimizer, when it is not the default of its type
+        /// </summary>
+        public float? WeightDecay { get; set; }
 
         /// <summary>
         /// One rate per value, written by versions that had one optimizer per value; read only, and all must be equal

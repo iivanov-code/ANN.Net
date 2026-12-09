@@ -87,6 +87,7 @@ namespace ANN.Net.LanguageModels
             double totalLoss = 0;
             long predictedCount = 0;
 
+            using IDisposable inference = this.Inference();
             foreach (int[] window in windows)
             {
                 int length = window.Length - 1;
@@ -184,8 +185,20 @@ namespace ANN.Net.LanguageModels
             int length = Math.Min(sequence.Count, this.ContextLength);
             int start = sequence.Count - length;
 
+            using IDisposable inference = this.Inference();
             Quad[][] outputs = this.Network.Propagate(this.Encode(sequence, start, length));
             return outputs[outputs.Length - 1];
+        }
+
+        /// <summary>
+        /// Evaluation and generation run with dropout off; the network's training mode comes back afterwards
+        /// </summary>
+        private IDisposable Inference()
+        {
+            if (this.Network is not ITrainingMode modal || !modal.Training) return Utils.TrainingModeScope.None;
+
+            modal.Training = false;
+            return new Utils.TrainingModeScope(modal, true);
         }
 
         private List<int[]> BuildWindows(IEnumerable<int[]> sequences)

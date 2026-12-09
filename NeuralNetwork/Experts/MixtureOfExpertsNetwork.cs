@@ -171,6 +171,16 @@ namespace ANN.Net.Experts
             return lossFunction.CalculateLoss(results);
         }
 
+        public Quad Loss(params Quad[] targets)
+        {
+            GradientUtils.CheckLength(targets, OutputSize, nameof(targets));
+            if (route == null) throw new InvalidOperationException("Propagate must be called first");
+
+            var results = new List<ErrorResult>(OutputSize);
+            for (int i = 0; i < OutputSize; i++) results.Add(new ErrorResult { Target = targets[i], Predicted = Values[i] });
+            return lossFunction.CalculateLoss(results);
+        }
+
         public Quad[] BackpropagateGradient(Quad[] outputGradients)
         {
             GradientUtils.CheckLength(outputGradients, OutputSize, nameof(outputGradients));

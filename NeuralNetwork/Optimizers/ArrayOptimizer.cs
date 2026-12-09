@@ -31,13 +31,21 @@ namespace ANN.Net.Optimizers
         private uint t = 1;
         private Quad correction1, correction2, nextCorrection1;
 
+        /// <summary>
+        /// The update rule: <see cref="Type"/>, except Adam for AdamW, which is Adam with weight decay
+        /// </summary>
+        private readonly OptimizerTypes rule;
+
         public ArrayOptimizer(OptimizerTypes type, int length)
         {
             if (length < 0) throw new ArgumentOutOfRangeException(nameof(length), length, "Must not be negative");
 
             Type = type;
             Length = length;
-            switch (type)
+            rule = type == OptimizerTypes.AdamW ? OptimizerTypes.Adam : type;
+            if (type == OptimizerTypes.AdamW) WeightDecay = AdamW.DefaultWeightDecay;
+
+            switch (rule)
             {
                 case OptimizerTypes.Normal:
                     break;
@@ -71,6 +79,7 @@ namespace ANN.Net.Optimizers
         private ArrayOptimizer(ArrayOptimizer master)
         {
             Type = master.Type;
+            rule = master.rule;
             Length = master.Length;
             collected = new Quad[Length];
         }
@@ -155,10 +164,13 @@ namespace ANN.Net.Optimizers
                 return;
             }
 
+            // decoupled weight decay: the values shrink first, then the rule updates them as without decay
+            if (WeightDecay != 0) Utils.VectorMath.Scale(DecayFactor, values, values);
+
             int done = Vector.IsHardwareAccelerated ? VectorStep(Floats(values), Floats(gradients), start) : 0;
             for (int i = done; i < values.Length; i++)
             {
-                values[i] = Calculate(start + i, gradients[i], values[i]);
+                values[i] = Rule(start + i, gradients[i], values[i]);
             }
         }
 
@@ -198,7 +210,7 @@ namespace ANN.Net.Optimizers
             Span<float> vs = v == null ? default : Floats(v.AsSpan(start, w.Length));
             var epsilon = new Vector<float>(Epsilon);
 
-            switch (Type)
+            switch (rule)
             {
                 case OptimizerTypes.Normal:
                     for (int i = 0; i < length; i += width)
@@ -269,7 +281,8 @@ namespace ANN.Net.Optimizers
         }
 
         /// <summary>
-        /// New value of element <paramref name="index"/>; call <see cref="Advance"/> once all elements of the step are done
+        /// New value of element <paramref name="index"/>, with the weight decay; call <see cref="Advance"/> once all
+        /// elements of the step are done
         /// </summary>
         public Quad Calculate(int index, Quad gradient, Quad weight)
         {
@@ -280,7 +293,15 @@ namespace ANN.Net.Optimizers
                 return weight;
             }
 
-            switch (Type)
+            return Rule(index, gradient, Decay(weight));
+        }
+
+        /// <summary>
+        /// The update of the optimizer type alone, without the weight decay
+        /// </summary>
+        private Quad Rule(int index, Quad gradient, Quad weight)
+        {
+            switch (rule)
             {
                 case OptimizerTypes.Normal:
                     return weight - (gradient * LearningRate);

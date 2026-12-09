@@ -12,6 +12,13 @@ namespace ANN.Net.Abstractions.Interfaces
         /// </summary>
         Quad Backpropagate(params Quad[] targets);
 
+        /// <summary>
+        /// The loss of the last propagation against <paramref name="targets"/>, as <see cref="Backpropagate"/> would
+        /// return it, without training; for validation data. Networks that do not learn from targets throw
+        /// <see cref="NotSupportedException"/>
+        /// </summary>
+        Quad Loss(params Quad[] targets) => throw new NotSupportedException($"A {GetType().Name} has no loss for targets");
+
         Quad[] Values { get; }
         /// <summary>
         /// Gradient of the loss with respect to every output of the last backpropagation; predicted - target for the

@@ -35,6 +35,9 @@ namespace ANN.Net.Transformers
                 case WeightInitType.Random:
                     return NetworkUtils.GetRandomNumber(-1, 1, 4);
 
+                case WeightInitType.He:
+                    return NetworkUtils.HeWeight(fanIn);
+
                 default:
                     throw new ArgumentException("Invalid value", nameof(initializationType));
             }

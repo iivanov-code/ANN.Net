@@ -168,6 +168,71 @@ batch. Transformers with neuron feed-forward networks cannot train in batches.
 | Small ResNet, 3 × 32 × 32, batch 32 | 119 ms per image | 34 ms | 3.5× |
 | Transformer d = 64, 32 tokens, batch 32 | 15.6 ms per sequence | 4.2 ms | 3.7× |
 
+## Training loop: validation, early stopping and the best network
+
+`NetworkTrainer.Fit` trains any network that learns from targets for a number of epochs, visiting the samples in a new
+random order every epoch, and measures validation data after every epoch:
+
+```csharp
+TrainingResult<IMatrixNetwork> result = NetworkTrainer.Fit(network, inputs, targets, new TrainingOptions
+{
+    Epochs = 200,
+    BatchSize = 32,                // TrainBatch on all processors; 1 (the default) trains sample by sample
+    ValidationSplit = 0.2f,        // or ValidationInputs / ValidationTargets
+    Patience = 10,                 // stop after 10 epochs without a lower validation loss
+    Seed = 1,                      // the same shuffling every run
+    Accuracy = true
+});
+
+IMatrixNetwork best = result.BestNetwork;                    // a copy after the epoch with the lowest validation loss
+foreach (EpochResult epoch in result.History) Console.WriteLine($"{epoch.Epoch}: {(float)epoch.TrainingLoss} {(float?)epoch.ValidationLoss}");
+```
+
+- **Validation** runs outside training mode: dropout passes every value and batch normalization uses its running
+  averages. The network's `Training` is as before afterwards. A `ValidationSplit` keeps the last samples apart, before
+  any shuffling. `NetworkTrainer.Evaluate(network, inputs, targets)` measures any data the same way.
+- **Early stopping** watches the validation loss, or the training loss without validation data. An epoch improves when
+  its loss is lower than the best so far by more than `MinDelta`. Training stops after `Patience` epochs without an
+  improvement (null, the default, never stops early).
+- **The best network** is saved with `NetworkSerializer` whenever the loss improves and loaded once at the end. Its
+  optimizers start afresh, as after loading any saved network. The trained network itself stays as the last epoch left
+  it. Set `KeepBestNetwork = false` to skip the copies.
+- **Batches** of more than one sample use `TrainBatch` and need a matrix or convolutional network; other networks train
+  sample by sample.
+- **Stopping** also happens when the training loss is not a finite number (`Diverged`) or when the `EpochCompleted`
+  callback returns false (`Cancelled`).
+
+`INetwork.Loss(targets)` gives the loss of the last propagation, as `Backpropagate` would return it, without
+training. It is implemented by the neuron, graph, KAN, matrix, convolutional, nested and mixture-of-experts networks.
+
+## Dropout
+
+Inverted dropout: while a network trains, every value is set to 0 with the dropout rate and the others are scaled by
+1 / (1 - rate). Outside training the values pass unchanged, so inference, compact networks and ONNX exports need no
+scaling. Networks with dropout implement `ITrainingMode`; set `Training = false` for inference.
+
+```csharp
+// convolutional: a layer anywhere, after convolutions or between dense layers
+settings.Layers.Add(new DropoutLayerSettings(0.5f));
+
+// matrix network: the values of every hidden layer of these settings (neuron networks reject dropout)
+var hidden = new RecurrentLayerSettings { NeuronsCount = 256, LayersCount = 2, Dropout = 0.3f, /* ... */ };
+IMatrixNetwork network = NetworkFactory.BuildMatrixFFN(settings, hidden);
+
+// transformer: the attention and feed-forward outputs of every block, before they join the residual stream
+ISequenceNetwork transformer = NetworkFactory.BuildTransformer(new TransformerSettings { Dropout = 0.1f, /* ... */ });
+
+network.Training = false;                                  // inference
+((ITrainingMode)transformer).Training = false;
+```
+
+The masks do not come from a shared random generator. Each is computed from the layer's seed, the batch replica, the
+number of earlier training propagations and the position of the value. Batches therefore give the same network on any
+number of threads. `TrainOutputs` propagates every sample twice; the second pass drops the same values as the first,
+so the gradients belong to the outputs the loss saw. The seeds are drawn from the network's `Seed` and saved with the
+network. A rate of 0 draws nothing, so networks without dropout keep their weights. Language models evaluate and
+generate with dropout off.
+
 ## How many parameters fit in memory
 
 Measured bytes per weight (for a 256 M parameter matrix network the measurement matches to two decimals) and what
@@ -210,9 +275,34 @@ before training (`network.Optimizers`):
 | `Nadam` | Adam with Nesterov momentum (Dozat; constant momentum, without the momentum schedule PyTorch and Keras add by default) | 0.001 – 0.01 |
 | `AmsGrad` | Adam with the largest squared average so far, bias-corrected as in PyTorch | 0.001 – 0.01 |
 | `RMSprop` | moving average of squared gradients (ρ = 0.9) | 0.001 – 0.005 |
+| `AdamW` | Adam with decoupled weight decay 0.01 (Loshchilov and Hutter), as `torch.optim.AdamW` | 0.001 – 0.01 |
+
+Every optimizer has a `WeightDecay` (0 by default; 0.01 for AdamW). Each step first shrinks the values by learning
+rate × weight decay of themselves, then applies the update, so the decay does not pass through the moving averages of
+Adam-like optimizers. It applies to every value the optimizer updates, biases included. It is saved with the network,
+and matrix networks train bit-identically to neuron networks with it.
+
+```csharp
+foreach (LearningRateOptimizer optimizer in network.Optimizers) optimizer.WeightDecay = 1e-4f;
+```
 
 The tests compare every optimizer, and the array optimizers, with the weights PyTorch's own optimizers produce, and train a layered network, a graph network, a
-1-D convolutional layered network, a convolutional network and a transformer with each of them.
+1-D convolutional layered network, a convolutional network and a transformer with each of them. AdamW is checked
+against the published rule of `torch.optim.AdamW` (the decay, then Adam) but not yet against weights from PyTorch
+itself.
+
+### Weight initialization
+
+`InitializationType` of the layer settings (`WeightInitType`):
+
+| `WeightInitType` | Initial weights | For |
+|---|---|---|
+| `Xavier` (default) | Glorot uniform, U(±√(6 / (fan-in + fan-out))) | sigmoid, tanh |
+| `He` | Kaiming uniform, U(±√(6 / fan-in)), variance 2 / fan-in | ReLU and its variants |
+| `Random` | uniform in [-1, 1] | |
+
+He initialization works in layered, matrix, convolutional, recurrent and transformer networks; matrix networks draw the same
+He weights as the neuron network of the same seed.
 
 ## Loss functions
 

@@ -233,4 +233,26 @@ namespace ANN.Net.Abstractions.Settings
 
         public ActivationTypes ActivationType { get; set; } = ActivationTypes.RELU;
     }
+
+    /// <summary>
+    /// Inverted dropout: in training every value is set to 0 with probability <see cref="Rate"/> and the others are
+    /// scaled by 1 / (1 - rate); outside training (<c>IConvolutionalNetwork.Training</c> false) the values pass unchanged.
+    /// It may follow any layer, after convolutions as well as between dense layers
+    /// </summary>
+    public class DropoutLayerSettings : ConvolutionalLayerSettings
+    {
+        public DropoutLayerSettings()
+        {
+        }
+
+        public DropoutLayerSettings(float rate)
+        {
+            Rate = rate;
+        }
+
+        /// <summary>
+        /// Probability of dropping a value, in [0, 1)
+        /// </summary>
+        public float Rate { get; set; } = 0.5f;
+    }
 }

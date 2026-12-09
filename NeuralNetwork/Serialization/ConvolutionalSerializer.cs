@@ -64,6 +64,14 @@ namespace ANN.Net.Serialization
                         Biases = transposed.Biases == null ? null : ToDocument(transposed.Biases)
                     };
 
+                case DropoutLayer dropout:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.Dropout,
+                        Rate = dropout.Rate,
+                        Seed = dropout.Dropout.Seed
+                    };
+
                 case ReshapeLayer reshape:
                     return new ConvolutionalLayerDocument
                     {
@@ -130,7 +138,8 @@ namespace ANN.Net.Serialization
             return new ParametersDocument
             {
                 Values = parameters.Values.Select(x => (float)x).ToArray(),
-                LearningRate = parameters.LearningRate
+                LearningRate = parameters.LearningRate,
+                WeightDecay = Utils.NetworkUtils.SavedWeightDecay(parameters.Optimizer)
             };
         }
 
@@ -195,6 +204,11 @@ namespace ANN.Net.Serialization
                         ActivationType = Required(layer.Activation, nameof(layer.Activation)),
                         UseBias = layer.UseBias ?? true
                     };
+
+                case ConvolutionalLayerType.Dropout:
+                    float rate = Required(layer.Rate, nameof(layer.Rate));
+                    if (!(rate >= 0 && rate < 1)) throw new InvalidDataException($"Invalid dropout rate {rate}");
+                    return new DropoutLayerSettings(rate);
 
                 case ConvolutionalLayerType.Reshape:
                     return new ReshapeLayerSettings(Required(layer.Channels, nameof(layer.Channels)), Required(layer.Height, nameof(layer.Height)),
@@ -275,6 +289,10 @@ namespace ANN.Net.Serialization
                     Restore(normalization.RunningVariance, document.RunningVariance, path);
                     break;
 
+                case DropoutLayer dropout when document.Seed.HasValue:
+                    dropout.RestoreSeed(document.Seed.Value);
+                    break;
+
                 case ResidualBlockLayer residual:
                     if (document.Main?.Count != residual.Main.Count || (document.Shortcut?.Count ?? 0) != residual.Shortcut.Count)
                         throw new InvalidDataException($"Residual block {path} does not have the saved layers");
@@ -315,6 +333,8 @@ namespace ANN.Net.Serialization
                 if (!(rate >= 0 && rate <= 1)) throw new InvalidDataException($"Invalid learning rate {rate}");
                 parameters.LearningRate = rate.Value;
             }
+
+            Utils.NetworkUtils.RestoreWeightDecay(parameters.Optimizer, document.WeightDecay);
         }
     }
 }

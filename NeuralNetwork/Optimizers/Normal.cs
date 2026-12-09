@@ -9,6 +9,7 @@ namespace ANN.Net.Optimizers
     {
         public Quad Calculate(Quad gradient, Quad weight)
         {
+            weight = Decay(weight);
             Quad delta = gradient * LearningRate;
             weight -= delta;
             return weight;

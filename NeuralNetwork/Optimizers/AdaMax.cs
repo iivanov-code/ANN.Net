@@ -19,6 +19,7 @@ namespace ANN.Net.Optimizers
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
+            weight = Decay(weight);
             m = (beta1 * m) + ((1 - beta1) * gradient);
             Quad mHat = m / correction1.Of(t);
             v = Max(beta2 * v, Abs(gradient));

@@ -171,6 +171,27 @@ namespace ANN.Net.Tests.LanguageModels
         }
 
         [Fact]
+        public void EvaluateAndPredict_RunWithoutDropoutAndKeepTheTrainingMode()
+        {
+            TransformerSettings settings = TransformerSettings();
+            settings.Dropout = 0.5f;
+            ISequenceNetwork network = Transformer(0.1f, settings);
+            ILanguageModel model = NetworkFactory.BuildLanguageModel(ModelSettings(), TOKENIZER, network);
+            List<int[]> corpus = PeriodicCorpus();
+            int[] prompt = TOKENIZER.Encode("a b");
+
+            Assert.Equal(model.Evaluate(corpus), model.Evaluate(corpus));
+            Assert.Equal(model.PredictNext(prompt).Select(x => (float)x), model.PredictNext(prompt).Select(x => (float)x));
+            Assert.True(((ITrainingMode)network).Training);
+
+            ((ITrainingMode)network).Training = false;
+            Quad loss = model.Evaluate(corpus);
+            Assert.False(((ITrainingMode)network).Training);
+            ((ITrainingMode)network).Training = true;
+            Assert.Equal(loss, model.Evaluate(corpus));
+        }
+
+        [Fact]
         public void Evaluate_ComputesCrossEntropyOfTheTargets()
         {
             ILanguageModel model = ScriptedModel(WordTokenizer.A, probability: 0.5f);

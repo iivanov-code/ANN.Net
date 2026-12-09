@@ -254,6 +254,7 @@ namespace ANN.Net
                         Recurrent = kind == NetworkKind.Layered && layerOf[neuron] >= layerOf[active.Output],
                         Optimizer = active.Optimizer?.GetOptimizerType() ?? OptimizerTypes.Normal,
                         LearningRate = active.Optimizer is LearningRateOptimizer optimizer ? optimizer.LearningRate : null,
+                        WeightDecay = NetworkUtils.SavedWeightDecay(active.Optimizer),
                         Fixed = active.Optimizer == null ? true : null
                     };
 
@@ -261,6 +262,7 @@ namespace ANN.Net
                     {
                         synapseDocument.SharedWeight = SharedIndex(shared.SharedWeight, document, sharedIndexes);
                         synapseDocument.LearningRate = null;
+                        synapseDocument.WeightDecay = null;
                     }
 
                     synapseIndexes.Add(active, document.Synapses.Count);
@@ -314,7 +316,8 @@ namespace ANN.Net
                 {
                     Weight = weight.Value,
                     Optimizer = weight.Optimizer.GetOptimizerType(),
-                    LearningRate = weight.Optimizer is LearningRateOptimizer optimizer ? optimizer.LearningRate : null
+                    LearningRate = weight.Optimizer is LearningRateOptimizer optimizer ? optimizer.LearningRate : null,
+                    WeightDecay = NetworkUtils.SavedWeightDecay(weight.Optimizer)
                 });
             }
 
@@ -414,11 +417,11 @@ namespace ANN.Net
 
             var ids = new IncrementalGenerator();
             var synapses = new ISynapse[synapseDocuments.Count];
-            var sharedOptimizers = new Dictionary<float, IOptimizer>();
+            var sharedOptimizers = new Dictionary<(float, float?), IOptimizer>();
             SharedWeight[] sharedWeights = (document.SharedWeights ?? new List<SharedWeightDocument>())
                 .Select(x => x == null
                     ? throw new InvalidDataException("A shared weight is missing")
-                    : new SharedWeight(x.Weight, CreateOptimizer(x.Optimizer, x.LearningRate, network.Optimizers)))
+                    : new SharedWeight(x.Weight, CreateOptimizer(x.Optimizer, x.LearningRate, x.WeightDecay, network.Optimizers)))
                 .ToArray();
 
             for (int i = 0; i < synapses.Length; i++)
@@ -471,7 +474,9 @@ namespace ANN.Net
             switch (document.Kind)
             {
                 case NetworkKind.Layered:
-                    return document.Matrix == true ? Matrix.MatrixNetwork.FromNetwork(network) : network;
+                    if (document.Matrix == true) return MatrixSerializer.RestoreDropout(Matrix.MatrixNetwork.FromNetwork(network), document.Dropout);
+                    if (document.Dropout != null) throw new InvalidDataException("Only matrix networks have dropout");
+                    return network;
 
                 case NetworkKind.Graph:
                     var connections = new Dictionary<uint, ActiveSynapse>();
@@ -521,23 +526,24 @@ namespace ANN.Net
         }
 
         /// <summary>
-        /// Plain gradient descent keeps no state, so synapses with the same learning rate share one optimizer
+        /// Plain gradient descent keeps no state, so synapses with the same learning rate and weight decay share one
+        /// optimizer
         /// </summary>
-        private static IOptimizer OptimizerFor(SynapseDocument synapse, ICollection<LearningRateOptimizer> optimizers, Dictionary<float, IOptimizer> shared)
+        private static IOptimizer OptimizerFor(SynapseDocument synapse, ICollection<LearningRateOptimizer> optimizers, Dictionary<(float, float?), IOptimizer> shared)
         {
-            if (synapse.Optimizer != OptimizerTypes.Normal) return CreateOptimizer(synapse.Optimizer, synapse.LearningRate, optimizers);
+            if (synapse.Optimizer != OptimizerTypes.Normal) return CreateOptimizer(synapse.Optimizer, synapse.LearningRate, synapse.WeightDecay, optimizers);
 
-            float rate = synapse.LearningRate ?? 0;
-            if (!shared.TryGetValue(rate, out IOptimizer optimizer))
+            (float, float?) key = (synapse.LearningRate ?? 0, synapse.WeightDecay);
+            if (!shared.TryGetValue(key, out IOptimizer optimizer))
             {
-                optimizer = CreateOptimizer(OptimizerTypes.Normal, synapse.LearningRate, optimizers);
-                shared.Add(rate, optimizer);
+                optimizer = CreateOptimizer(OptimizerTypes.Normal, synapse.LearningRate, synapse.WeightDecay, optimizers);
+                shared.Add(key, optimizer);
             }
 
             return optimizer;
         }
 
-        private static IOptimizer CreateOptimizer(OptimizerTypes type, float? learningRate, ICollection<LearningRateOptimizer> optimizers)
+        private static IOptimizer CreateOptimizer(OptimizerTypes type, float? learningRate, float? weightDecay, ICollection<LearningRateOptimizer> optimizers)
         {
             IOptimizer optimizer = NetworkUtils.GetOptimizer(type);
             if (optimizer is LearningRateOptimizer learningRateOptimizer)
@@ -550,6 +556,7 @@ namespace ANN.Net
                     learningRateOptimizer.LearningRate = learningRate.Value;
                 }
 
+                NetworkUtils.RestoreWeightDecay(learningRateOptimizer, weightDecay);
                 optimizers.Add(learningRateOptimizer);
             }
 

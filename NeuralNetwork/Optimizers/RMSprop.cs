@@ -19,6 +19,7 @@ namespace ANN.Net.Optimizers
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
+            weight = Decay(weight);
             gradSquared = (beta1 * gradSquared) + ((1 - beta1) * gradient * gradient);
             return weight - (LearningRate * gradient / ((Quad)Sqrt(gradSquared) + Epsilon));
         }

@@ -7,7 +7,7 @@ namespace ANN.Net.Optimizers
     /// <summary>
     /// Adam (Kingma and Ba, 2015): bias-corrected moving averages of the gradient and of its square
     /// </summary>
-    internal sealed class Adam : Optimizer, IOptimizer
+    internal class Adam : Optimizer, IOptimizer
     {
         private readonly BiasCorrection correction1, correction2;
 
@@ -20,6 +20,7 @@ namespace ANN.Net.Optimizers
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
+            weight = Decay(weight);
             m = (beta1 * m) + ((1 - beta1) * gradient);
             v = (beta2 * v) + ((1 - beta2) * gradient * gradient);
             Quad mHat = m / correction1.Of(t);

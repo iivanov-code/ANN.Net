@@ -86,6 +86,10 @@ namespace ANN.Net.Convolutional
                         layer = new ReshapeLayer(shape, new Shape(reshape.Channels, reshape.Height, reshape.Width));
                         break;
 
+                    case DropoutLayerSettings dropout:
+                        layer = new DropoutLayer(shape, dropout.Rate, mode);
+                        break;
+
                     case DenseLayerSettings denseSettings:
                         dense = true;
                         layer = new DenseLayer(shape, denseSettings.NeuronsCount, denseSettings.ActivationType, settings.OptimizerType, settings.InitializationType, Optimizers);
@@ -232,7 +236,6 @@ namespace ANN.Net.Convolutional
             if (targets.Length != OutputDimension)
                 throw new ArgumentException($"Expected {OutputDimension} targets but found {targets.Length}", nameof(targets));
 
-            double loss = 0;
             var gradient = new Quad[targets.Length];
             for (int i = 0; i < targets.Length; i++)
             {
@@ -242,12 +245,32 @@ namespace ANN.Net.Convolutional
                 // (predicted - target) is the gradient of half the squared error with respect to the outputs, and of
                 // the cross entropy with respect to the values before the soft-max
                 gradient[i] = error;
+            }
+
+            Quad loss = Loss(targets);
+            BackpropagateLayers(gradient);
+            return loss;
+        }
+
+        /// <summary>
+        /// Cross entropy for a soft-max output, half the squared error otherwise
+        /// </summary>
+        public Quad Loss(params Quad[] targets)
+        {
+            ArgumentNullException.ThrowIfNull(targets);
+            if (Values == null) throw new InvalidOperationException("Propagate must be called first");
+            if (targets.Length != OutputDimension)
+                throw new ArgumentException($"Expected {OutputDimension} targets but found {targets.Length}", nameof(targets));
+
+            double loss = 0;
+            for (int i = 0; i < targets.Length; i++)
+            {
+                Quad error = Values[i] - targets[i];
                 loss += OutputApplySoftMax
                     ? -(float)targets[i] * Math.Log(Math.Max((float)Values[i], LOG_EPSILON))
                     : 0.5 * (float)error * (float)error;
             }
 
-            BackpropagateLayers(gradient);
             return (Quad)loss;
         }
 

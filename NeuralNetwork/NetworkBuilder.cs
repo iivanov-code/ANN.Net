@@ -40,6 +40,9 @@ namespace ANN.Net
 
             foreach (var layerSettings in settings)
             {
+                if (layerSettings.Dropout != 0)
+                    throw new NotSupportedException("Dropout drops whole layers of values: build the network with NetworkFactory.BuildMatrixFFN");
+
                 for (int i = 0; i < layerSettings.LayersCount; i++)
                 {
                     Func<RecurrentLayerSettings, IHiddenNeuron> neuronConstructor = null;
@@ -158,6 +161,10 @@ namespace ANN.Net
 
                 case WeightInitType.Xavier:
                     initialWeight = NetworkUtils.GlorotWeight(fanIn > 0 ? fanIn : settings.NeuronsCount, settings.NeuronsCount);
+                    break;
+
+                case WeightInitType.He:
+                    initialWeight = NetworkUtils.HeWeight(fanIn > 0 ? fanIn : settings.NeuronsCount);
                     break;
 
                 default:
@@ -343,7 +350,12 @@ namespace ANN.Net
             var kernel = new SharedWeight[size];
             for (int k = 0; k < size; k++)
             {
-                Quad weight = settings.InitializationType == WeightInitType.Xavier ? NetworkUtils.GlorotWeight(fanIn, fanIn) : NetworkUtils.RandomWeight();
+                Quad weight = settings.InitializationType switch
+                {
+                    WeightInitType.Xavier => NetworkUtils.GlorotWeight(fanIn, fanIn),
+                    WeightInitType.He => NetworkUtils.HeWeight(fanIn),
+                    _ => NetworkUtils.RandomWeight()
+                };
                 kernel[k] = CreateSharedWeight(weight, settings, optimizers);
             }
 
