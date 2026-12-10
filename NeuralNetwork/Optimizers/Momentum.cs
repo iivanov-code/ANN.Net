@@ -3,7 +3,7 @@ using ANN.Net.Abstractions.Optimizers;
 
 namespace ANN.Net.Optimizers
 {
-    internal class Momentum : LearningRateOptimizer, IOptimizer
+    internal class Momentum : LearningRateOptimizer, IOptimizer, IStatefulOptimizer
     {
         private Quad beta1 = 0.9f;
         private Quad v = 0;
@@ -13,6 +13,14 @@ namespace ANN.Net.Optimizers
             weight = Decay(weight);
             v = beta1 * v + LearningRate * gradient;
             return weight - v;
+        }
+
+        public OptimizerState SaveState() => new OptimizerState { Values = new[] { (float)v } };
+
+        public void RestoreState(OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, 1, false);
+            v = values[0];
         }
     }
 }

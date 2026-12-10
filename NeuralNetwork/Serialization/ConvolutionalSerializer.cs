@@ -139,7 +139,8 @@ namespace ANN.Net.Serialization
             {
                 Values = parameters.Values.Select(x => (float)x).ToArray(),
                 LearningRate = parameters.LearningRate,
-                WeightDecay = Utils.NetworkUtils.SavedWeightDecay(parameters.Optimizer)
+                WeightDecay = Utils.NetworkUtils.SavedWeightDecay(parameters.Optimizer),
+                State = SaveScope.StateOf(parameters.Optimizer)
             };
         }
 
@@ -335,6 +336,7 @@ namespace ANN.Net.Serialization
             }
 
             Utils.NetworkUtils.RestoreWeightDecay(parameters.Optimizer, document.WeightDecay);
+            SaveScope.Restore(parameters.Optimizer, document.State);
         }
     }
 }

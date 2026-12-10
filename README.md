@@ -661,7 +661,7 @@ sin(πx) + y² (mean squared error below 0.001, with the edges learning sin(πx)
 
 Networks from `NetworkFactory.BuildFFN` and `NetworkFactory.BuildGraph` are saved as JSON (`.ann` files)
 and loaded back with the same topology, weights, activations, optimizer types, learning rates, loss,
-normalization and soft-max settings. Optimizer internal state (such as Adam moments) is not saved.
+normalization and soft-max settings.
 
 ```csharp
 network.Save(@"C:\models", "my-network");                    // writes C:\models\my-network.ann
@@ -671,6 +671,24 @@ INetwork loaded = ANNetwork.Load(@"C:\models\my-network.ann");
 NetworkSerializer.Save(network, stream);
 IGraphNetwork graph = NetworkSerializer.Load<IGraphNetwork>(stream);
 ```
+
+### Checkpoints
+
+By default the optimizers of a loaded network start afresh: Adam and the other adaptive optimizers forget their moving
+averages and step counts, so the first steps after loading differ from those the network would have taken. Save with
+`SaveOptions.OptimizerState` to make the file a checkpoint, after which training continues bit for bit as if it had
+never stopped:
+
+```csharp
+NetworkSerializer.Save(network, "checkpoint.ann", new SaveOptions { OptimizerState = true });
+INetwork resumed = NetworkSerializer.Load("checkpoint.ann");   // trains on exactly like network
+```
+
+This covers neuron, graph, matrix and convolutional networks, also inside networks of networks. Each weight's
+optimizer adds its state: two values and the step count for Adam, AdamW, AdaMax and Nadam, three for AMSGrad, one for
+RMSprop, Momentum and Nesterov, and nothing for plain gradient descent. The tests train every optimizer, save, load and
+check that the loaded network and the original stay identical through further training, while a copy saved without
+the state drifts apart.
 
 The JSON is read and written by code generated at compile time (System.Text.Json source generation), without
 reflection, so saving and loading also work in trimmed and native ahead-of-time compiled applications
@@ -896,7 +914,8 @@ Quad loss = network.Backpropagate(1);
 `NetworkFactory.BuildMatrixFFN` takes the same settings and builds the same network with one weight matrix per
 layer instead of neuron and synapse objects. With the same `Seed` it starts from the same weights and trains
 bit-identically, so it is a drop-in replacement whenever the hidden layers are fully connected layers of normal
-neurons. `NetworkFactory.ToMatrix` converts an existing network; the state of optimizers such as Adam starts afresh.
+neurons. `NetworkFactory.ToMatrix` converts an existing network, together with the state of optimizers such as Adam, so a
+converted network trains on exactly as the original would have.
 Matrix networks save, load, export to ONNX and compact like the neuron network.
 
 ```csharp

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using ANN.Net.Abstractions.Enums;
@@ -15,7 +16,7 @@ namespace ANN.Net.Optimizers
     /// (<see cref="Adam"/>, <see cref="RMSprop"/>, ...), so the values change exactly as they would there
     /// </summary>
     [Serializable]
-    internal sealed class ArrayOptimizer : LearningRateOptimizer
+    internal sealed class ArrayOptimizer : LearningRateOptimizer, IStatefulOptimizer
     {
         private const float Epsilon = 1e-8f;
 
@@ -367,6 +368,71 @@ namespace ANN.Net.Optimizers
             if (collected != null) return;
 
             t++;
+            Prepare();
+        }
+
+        /// <summary>
+        /// Whether the rule counts its steps for a bias correction
+        /// </summary>
+        private bool HasStep => rule is OptimizerTypes.Adam or OptimizerTypes.AdaMax or OptimizerTypes.Nadam or OptimizerTypes.AmsGrad;
+
+        private Quad[][] StateArrays => new[] { m, v, vHat }.Where(x => x != null).ToArray();
+
+        public OptimizerState SaveState()
+        {
+            if (collected != null) throw new InvalidOperationException("A collector keeps no state");
+            if (StatePerValue == 0 && !HasStep) return null;
+
+            var values = new float[StatePerValue * Length];
+            int offset = 0;
+            foreach (Quad[] array in StateArrays)
+            {
+                for (int i = 0; i < Length; i++) values[offset + i] = array[i];
+                offset += Length;
+            }
+
+            return new OptimizerState { Step = HasStep ? t : null, Values = values };
+        }
+
+        public void RestoreState(OptimizerState state)
+        {
+            if (collected != null) throw new InvalidOperationException("A collector keeps no state");
+            float[] values = OptimizerState.Checked(state, StatePerValue * Length, HasStep);
+            int offset = 0;
+            foreach (Quad[] array in StateArrays)
+            {
+                for (int i = 0; i < Length; i++) array[i] = values[offset + i];
+                offset += Length;
+            }
+
+            RestoreStep(state);
+        }
+
+        /// <summary>
+        /// The state of value <paramref name="index"/> alone, as the optimizer of one value keeps it
+        /// </summary>
+        public OptimizerState StateAt(int index)
+        {
+            if (StatePerValue == 0 && !HasStep) return null;
+            return new OptimizerState { Step = HasStep ? t : null, Values = StateArrays.Select(x => (float)x[index]).ToArray() };
+        }
+
+        /// <summary>
+        /// Restores value <paramref name="index"/> from the state of the optimizer of one value; the step is shared
+        /// </summary>
+        public void RestoreAt(int index, OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, StatePerValue, HasStep);
+            Quad[][] arrays = StateArrays;
+            for (int k = 0; k < arrays.Length; k++) arrays[k][index] = values[k];
+            RestoreStep(state);
+        }
+
+        private void RestoreStep(OptimizerState state)
+        {
+            if (!state.Step.HasValue) return;
+
+            t = state.Step.Value;
             Prepare();
         }
 

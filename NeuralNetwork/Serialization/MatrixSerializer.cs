@@ -85,7 +85,8 @@ namespace ANN.Net.Serialization
                             Weight = bias ? layer.Bias[j] : layer.Weights[(i * layer.Outputs) + j],
                             Optimizer = optimizer.Type,
                             LearningRate = optimizer.LearningRate,
-                            WeightDecay = Utils.NetworkUtils.SavedWeightDecay(optimizer)
+                            WeightDecay = Utils.NetworkUtils.SavedWeightDecay(optimizer),
+                            State = SaveScope.OptimizerState ? optimizer.StateAt(bias ? j : (i * layer.Outputs) + j) : null
                         });
                     }
                 }

@@ -7,7 +7,7 @@ namespace ANN.Net.Optimizers
     /// <summary>
     /// Adam (Kingma and Ba, 2015): bias-corrected moving averages of the gradient and of its square
     /// </summary>
-    internal class Adam : Optimizer, IOptimizer
+    internal class Adam : Optimizer, IOptimizer, IStatefulOptimizer
     {
         private readonly BiasCorrection correction1, correction2;
 
@@ -36,5 +36,15 @@ namespace ANN.Net.Optimizers
          * v_hat = v / (1 - beta_2^t)
          * w = w - step_size * m_hat / (sqrt(v_hat) + epsilon)
          */
+
+        public OptimizerState SaveState() => new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } };
+
+        public void RestoreState(OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, 2, true);
+            m = values[0];
+            v = values[1];
+            t = state.Step.Value;
+        }
     }
 }

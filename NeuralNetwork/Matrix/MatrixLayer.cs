@@ -169,6 +169,13 @@ namespace ANN.Net.Matrix
 
                     if (position < layer.Weights.Length) layer.Weights[position] = synapse.Weight;
                     else layer.Bias[j] = synapse.Weight;
+
+                    // the state of the synapse's own optimizer becomes the state of its entry of the array optimizer
+                    if (synapse.Optimizer is IStatefulOptimizer stateful && stateful.SaveState() is OptimizerState state)
+                    {
+                        if (position < layer.Weights.Length) layer.WeightOptimizer.RestoreAt(position, state);
+                        else layer.BiasOptimizer.RestoreAt(j, state);
+                    }
                 }
             }
 

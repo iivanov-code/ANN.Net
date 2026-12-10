@@ -7,7 +7,7 @@ namespace ANN.Net.Optimizers
     /// <summary>
     /// AdaMax (Kingma and Ba, 2015): Adam with the infinity norm of past gradients instead of their squared average
     /// </summary>
-    internal class AdaMax : Optimizer, IOptimizer
+    internal class AdaMax : Optimizer, IOptimizer, IStatefulOptimizer
     {
         private readonly BiasCorrection correction1;
 
@@ -33,5 +33,15 @@ namespace ANN.Net.Optimizers
          * v = max(beta_2 * v, |g|)
          * w = w - step_size * m_hat / (v + epsilon)
          */
+
+        public OptimizerState SaveState() => new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } };
+
+        public void RestoreState(OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, 2, true);
+            m = values[0];
+            v = values[1];
+            t = state.Step.Value;
+        }
     }
 }

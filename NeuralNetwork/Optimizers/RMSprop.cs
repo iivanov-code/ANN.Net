@@ -7,7 +7,7 @@ namespace ANN.Net.Optimizers
     /// <summary>
     /// RMSprop (Hinton): divides the step by a moving average of the squared gradient
     /// </summary>
-    internal class RMSprop : Optimizer, IOptimizer
+    internal class RMSprop : Optimizer, IOptimizer, IStatefulOptimizer
     {
         private Quad gradSquared = 0;
 
@@ -28,5 +28,13 @@ namespace ANN.Net.Optimizers
          * grad_squared = rho * grad_squared + (1 - rho) * g^2
          * w = w - step_size * g / (sqrt(grad_squared) + epsilon)
          */
+
+        public OptimizerState SaveState() => new OptimizerState { Values = new[] { (float)gradSquared } };
+
+        public void RestoreState(OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, 1, false);
+            gradSquared = values[0];
+        }
     }
 }

@@ -10,7 +10,7 @@ namespace ANN.Net.Optimizers
     /// the momentum by default (beta_1 * (1 - 0.5 * 0.96^(t / 250)), half of beta_1 at the start); this is their rule
     /// without that schedule
     /// </summary>
-    internal sealed class Nadam : Optimizer, IOptimizer
+    internal sealed class Nadam : Optimizer, IOptimizer, IStatefulOptimizer
     {
         private readonly BiasCorrection correction1, correction2;
 
@@ -41,5 +41,15 @@ namespace ANN.Net.Optimizers
          * v_hat = v / (1 - beta_2^t)
          * w = w - step_size * m_hat / (sqrt(v_hat) + epsilon)
          */
+
+        public OptimizerState SaveState() => new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } };
+
+        public void RestoreState(OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, 2, true);
+            m = values[0];
+            v = values[1];
+            t = state.Step.Value;
+        }
     }
 }

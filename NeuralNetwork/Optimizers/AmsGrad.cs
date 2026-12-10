@@ -9,7 +9,7 @@ namespace ANN.Net.Optimizers
     /// step size never grows again. Bias-corrected like Adam, as in PyTorch's <c>Adam(amsgrad=True)</c>; the paper
     /// leaves the correction out of its pseudo-code, which makes the first steps several times the learning rate
     /// </summary>
-    internal sealed class AmsGrad : Optimizer, IOptimizer
+    internal sealed class AmsGrad : Optimizer, IOptimizer, IStatefulOptimizer
     {
         private Quad vHat = 0;
 
@@ -39,5 +39,16 @@ namespace ANN.Net.Optimizers
          * v_hat = max(v, v_hat)
          * w = w - step_size * (m / (1 - beta_1^t)) / (sqrt(v_hat / (1 - beta_2^t)) + epsilon)
          */
+
+        public OptimizerState SaveState() => new OptimizerState { Step = t, Values = new[] { (float)m, (float)v, (float)vHat } };
+
+        public void RestoreState(OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, 3, true);
+            m = values[0];
+            v = values[1];
+            vHat = values[2];
+            t = state.Step.Value;
+        }
     }
 }

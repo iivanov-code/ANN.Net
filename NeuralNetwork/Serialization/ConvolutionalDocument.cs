@@ -129,6 +129,11 @@ namespace ANN.Net.Serialization
         public float? WeightDecay { get; set; }
 
         /// <summary>
+        /// What the layer's optimizer remembers between steps, when the file is a checkpoint
+        /// </summary>
+        public Optimizers.OptimizerState State { get; set; }
+
+        /// <summary>
         /// One rate per value, written by versions that had one optimizer per value; read only, and all must be equal
         /// </summary>
         public float[] LearningRates { get; set; }

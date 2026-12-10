@@ -7,7 +7,7 @@ namespace ANN.Net.Optimizers
     /// Nesterov momentum in the form of Sutskever et al. (2013) used by PyTorch: the step adds the momentum once more,
     /// which approximates the gradient one momentum step ahead
     /// </summary>
-    internal class Nesterov : LearningRateOptimizer, IOptimizer
+    internal class Nesterov : LearningRateOptimizer, IOptimizer, IStatefulOptimizer
     {
         private readonly Quad beta = 0.9f;
         private Quad v = 0;
@@ -23,5 +23,13 @@ namespace ANN.Net.Optimizers
          * v = beta * v + g
          * w = w - step_size * (g + beta * v)
          */
+
+        public OptimizerState SaveState() => new OptimizerState { Values = new[] { (float)v } };
+
+        public void RestoreState(OptimizerState state)
+        {
+            float[] values = OptimizerState.Checked(state, 1, false);
+            v = values[0];
+        }
     }
 }

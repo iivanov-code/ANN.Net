@@ -181,6 +181,11 @@ namespace ANN.Net.Serialization
         public float? WeightDecay { get; set; }
 
         /// <summary>
+        /// What the optimizer remembers between steps, when the file is a checkpoint
+        /// </summary>
+        public Optimizers.OptimizerState State { get; set; }
+
+        /// <summary>
         /// Index in <see cref="NetworkDocument.SharedWeights"/> for a synapse that shares its weight; its own
         /// <see cref="Weight"/>, <see cref="Optimizer"/> and <see cref="LearningRate"/> are then ignored
         /// </summary>
@@ -207,6 +212,11 @@ namespace ANN.Net.Serialization
         /// Decoupled weight decay of the optimizer, when it is not the default of its type
         /// </summary>
         public float? WeightDecay { get; set; }
+
+        /// <summary>
+        /// What the optimizer remembers between steps, when the file is a checkpoint
+        /// </summary>
+        public Optimizers.OptimizerState State { get; set; }
     }
 
     internal sealed class DropoutDocument

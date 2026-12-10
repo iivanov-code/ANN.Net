@@ -168,8 +168,8 @@ namespace ANN.Net.Tests.Networks
                 Assert.Equal(Bits(graph.Propagate(input)), Bits(matrix.Propagate(input)));
             }
 
-            // optimizers without state continue identically
-            if (c.Optimizer == OptimizerTypes.Normal) TrainTogether(graph, matrix, 20);
+            // the optimizers' state comes along, so training continues identically
+            TrainTogether(graph, matrix, 20);
         }
 
         [Fact]

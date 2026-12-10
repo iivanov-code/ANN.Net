@@ -32,19 +32,22 @@ namespace ANN.Net
         private const string FormatName = "ANN.Net network";
         private const int FormatVersion = 1;
 
-        public static void Save(INetwork network, string filePath)
+        public static void Save(INetwork network, string filePath, SaveOptions options = null)
         {
             ArgumentException.ThrowIfNullOrEmpty(filePath);
 
             using FileStream stream = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            Save(network, stream);
+            Save(network, stream, options);
         }
 
-        public static void Save(INetwork network, Stream stream)
+        /// <param name="options">With <see cref="SaveOptions.OptimizerState"/> the file is a checkpoint that continues
+        /// training exactly</param>
+        public static void Save(INetwork network, Stream stream, SaveOptions options = null)
         {
             ArgumentNullException.ThrowIfNull(network);
             ArgumentNullException.ThrowIfNull(stream);
 
+            using IDisposable scope = SaveScope.Begin(options);
             JsonSerializer.Serialize(stream, ToDocument(network), NetworkJsonContext.Default.NetworkDocument);
         }
 
@@ -255,6 +258,7 @@ namespace ANN.Net
                         Optimizer = active.Optimizer?.GetOptimizerType() ?? OptimizerTypes.Normal,
                         LearningRate = active.Optimizer is LearningRateOptimizer optimizer ? optimizer.LearningRate : null,
                         WeightDecay = NetworkUtils.SavedWeightDecay(active.Optimizer),
+                        State = SaveScope.StateOf(active.Optimizer),
                         Fixed = active.Optimizer == null ? true : null
                     };
 
@@ -263,6 +267,7 @@ namespace ANN.Net
                         synapseDocument.SharedWeight = SharedIndex(shared.SharedWeight, document, sharedIndexes);
                         synapseDocument.LearningRate = null;
                         synapseDocument.WeightDecay = null;
+                        synapseDocument.State = null;
                     }
 
                     synapseIndexes.Add(active, document.Synapses.Count);
@@ -317,7 +322,8 @@ namespace ANN.Net
                     Weight = weight.Value,
                     Optimizer = weight.Optimizer.GetOptimizerType(),
                     LearningRate = weight.Optimizer is LearningRateOptimizer optimizer ? optimizer.LearningRate : null,
-                    WeightDecay = NetworkUtils.SavedWeightDecay(weight.Optimizer)
+                    WeightDecay = NetworkUtils.SavedWeightDecay(weight.Optimizer),
+                    State = SaveScope.StateOf(weight.Optimizer)
                 });
             }
 
@@ -421,7 +427,7 @@ namespace ANN.Net
             SharedWeight[] sharedWeights = (document.SharedWeights ?? new List<SharedWeightDocument>())
                 .Select(x => x == null
                     ? throw new InvalidDataException("A shared weight is missing")
-                    : new SharedWeight(x.Weight, CreateOptimizer(x.Optimizer, x.LearningRate, x.WeightDecay, network.Optimizers)))
+                    : new SharedWeight(x.Weight, CreateOptimizer(x.Optimizer, x.LearningRate, x.WeightDecay, network.Optimizers, x.State)))
                 .ToArray();
 
             for (int i = 0; i < synapses.Length; i++)
@@ -531,7 +537,8 @@ namespace ANN.Net
         /// </summary>
         private static IOptimizer OptimizerFor(SynapseDocument synapse, ICollection<LearningRateOptimizer> optimizers, Dictionary<(float, float?), IOptimizer> shared)
         {
-            if (synapse.Optimizer != OptimizerTypes.Normal) return CreateOptimizer(synapse.Optimizer, synapse.LearningRate, synapse.WeightDecay, optimizers);
+            if (synapse.Optimizer != OptimizerTypes.Normal) return CreateOptimizer(synapse.Optimizer, synapse.LearningRate, synapse.WeightDecay, optimizers, synapse.State);
+            if (synapse.State != null) throw new InvalidDataException("Plain gradient descent keeps no state");
 
             (float, float?) key = (synapse.LearningRate ?? 0, synapse.WeightDecay);
             if (!shared.TryGetValue(key, out IOptimizer optimizer))
@@ -543,9 +550,11 @@ namespace ANN.Net
             return optimizer;
         }
 
-        private static IOptimizer CreateOptimizer(OptimizerTypes type, float? learningRate, float? weightDecay, ICollection<LearningRateOptimizer> optimizers)
+        private static IOptimizer CreateOptimizer(OptimizerTypes type, float? learningRate, float? weightDecay, ICollection<LearningRateOptimizer> optimizers,
+                                                  Optimizers.OptimizerState state = null)
         {
             IOptimizer optimizer = NetworkUtils.GetOptimizer(type);
+            SaveScope.Restore(optimizer, state);
             if (optimizer is LearningRateOptimizer learningRateOptimizer)
             {
                 if (learningRate.HasValue)
