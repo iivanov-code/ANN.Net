@@ -871,6 +871,18 @@ Every `Propagate` starts from a zero state and trains through the whole sequence
 The gradient of all weights is collected for the sequence, clipped if `GradientClipping` is set, and applied once.
 `Step` gives exactly what `Propagate` gives at the same position.
 
+### Bidirectional networks
+
+`Direction = RecurrentDirection.Both` gives every level a forward and a backward layer with their own weights. The
+backward layer reads the sequence from the last step to the first, and the level passes on both hidden vectors of
+every step one after the other (2 · `HiddenDimension` values), so every output sees the whole sequence: the words
+after a word as well as those before it, as tagging and classifying whole sequences need. `RecurrentDirection.Backward`
+reads backwards only. Such networks train, train in batches and save like forward ones, but they need the whole
+sequence, so `Step` throws. The tests check the gradient of every weight of bidirectional and backward networks of
+every cell type against finite differences, that a backward network is the forward network with the same seed on
+the reversed sequence, and that a bidirectional GRU learns to give the next input of unseen random sequences, which a
+forward network cannot know.
+
 The tests compare the gradient of every weight with finite differences, for every cell type, with two layers,
 soft-max and linear outputs, and targets at every step or only the last one. They also train LSTM, peephole LSTM
 and GRU networks to remember a bit across 40 noisy steps. In that task the bit comes at the first step on the same

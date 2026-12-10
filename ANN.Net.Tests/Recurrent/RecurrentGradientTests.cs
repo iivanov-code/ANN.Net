@@ -19,26 +19,30 @@ namespace ANN.Net.Tests.Recurrent
     {
         private const int Steps = 6;
 
-        public static TheoryData<NeuronType, bool, bool> Cases => new TheoryData<NeuronType, bool, bool>
+        public static TheoryData<NeuronType, bool, bool, RecurrentDirection> Cases => new TheoryData<NeuronType, bool, bool, RecurrentDirection>
         {
-            { NeuronType.LSTM, false, false },
-            { NeuronType.LSTM, true, true },
-            { NeuronType.LSTMPeepHole, false, false },
-            { NeuronType.LSTMPeepHole, true, true },
-            { NeuronType.GRU, false, false },
-            { NeuronType.GRU, true, true },
-            { NeuronType.RNN, false, false },
-            { NeuronType.RNN, true, true },
+            { NeuronType.LSTM, false, false, RecurrentDirection.Forward },
+            { NeuronType.LSTM, true, true, RecurrentDirection.Forward },
+            { NeuronType.LSTM, false, true, RecurrentDirection.Both },
+            { NeuronType.LSTMPeepHole, false, false, RecurrentDirection.Forward },
+            { NeuronType.LSTMPeepHole, true, true, RecurrentDirection.Both },
+            { NeuronType.GRU, false, false, RecurrentDirection.Forward },
+            { NeuronType.GRU, true, true, RecurrentDirection.Forward },
+            { NeuronType.GRU, true, false, RecurrentDirection.Backward },
+            { NeuronType.RNN, false, false, RecurrentDirection.Forward },
+            { NeuronType.RNN, true, true, RecurrentDirection.Forward },
+            { NeuronType.RNN, false, false, RecurrentDirection.Both },
+            { NeuronType.RNN, true, true, RecurrentDirection.Backward },
         };
 
         [Theory]
         [MemberData(nameof(Cases))]
-        public void EveryWeightGradientMatchesFiniteDifferences(NeuronType cell, bool softMax, bool lastStepOnly)
+        public void EveryWeightGradientMatchesFiniteDifferences(NeuronType cell, bool softMax, bool lastStepOnly, RecurrentDirection direction)
         {
             var network = new RecurrentNetwork(new RecurrentNetworkSettings
             {
                 InputDimension = 3, HiddenDimension = 4, LayersCount = 2, OutputDimension = 3, CellType = cell,
-                OutputApplySoftMax = softMax, OptimizerType = OptimizerTypes.Normal, Seed = 5
+                OutputApplySoftMax = softMax, OptimizerType = OptimizerTypes.Normal, Seed = 5, Direction = direction
             });
 
             var random = new Random(11);

@@ -26,6 +26,16 @@ namespace ANN.Net.Abstractions.Settings
         public ushort LayersCount { get; set; } = 1;
 
         /// <summary>
+        /// Which way every layer reads the sequence. <see cref="RecurrentDirection.Backward"/> reads it from the last
+        /// step to the first; <see cref="RecurrentDirection.Both"/> gives every layer a forward and a backward half with
+        /// their own weights and joins their hidden vectors, so every output sees the whole sequence (a bidirectional
+        /// network, 2 · <see cref="HiddenDimension"/> values per step). Networks that read backwards need the whole
+        /// sequence, so they cannot run step by step
+        /// </summary>
+        [DefaultValue(RecurrentDirection.Forward)]
+        public RecurrentDirection Direction { get; set; } = RecurrentDirection.Forward;
+
+        /// <summary>
         /// Size of every output vector
         /// </summary>
         public ushort OutputDimension { get; set; }

@@ -15,7 +15,9 @@ namespace ANN.Net.Recurrent
     /// Stack of recurrent layers with a linear output at every step: y(t) = W h(t) + b of the last layer, through a
     /// soft-max when <see cref="RecurrentNetworkSettings.OutputApplySoftMax"/> is set. A sequence trains through all of
     /// its steps (backpropagation through time); the gradient of all weights is collected for the whole sequence,
-    /// clipped, and applied once
+    /// clipped, and applied once. A layer that reads backwards runs on the reversed sequence; in a bidirectional
+    /// network every level has a forward and a backward layer, and h(t) is their two hidden vectors of step t, one
+    /// after the other
     /// </summary>
     internal sealed class RecurrentNetwork : IRecurrentNetwork
     {
@@ -23,6 +25,9 @@ namespace ANN.Net.Recurrent
 
         private readonly RecurrentNetworkSettings settings;
         private readonly RecurrentLayer[] layers;
+        private readonly bool forward;
+        private readonly bool backward;
+        private readonly int directions;
         private readonly RecurrentTensor outputWeights;
         private readonly RecurrentTensor outputBiases;
         private readonly RecurrentTensor[] tensors;
@@ -37,23 +42,25 @@ namespace ANN.Net.Recurrent
             Validate(settings);
 
             this.settings = settings;
+            (forward, backward, directions) = Directions(settings);
             Optimizers = new List<LearningRateOptimizer>();
             using IDisposable seed = Utils.NetworkUtils.SeedRandom(settings.Seed);
 
-            layers = new RecurrentLayer[settings.LayersCount];
+            // the layers of every level: the forward one, then the backward one
+            layers = new RecurrentLayer[settings.LayersCount * directions];
             for (int l = 0; l < layers.Length; l++)
             {
-                int inputs = l == 0 ? settings.InputDimension : settings.HiddenDimension;
+                int inputs = l < directions ? settings.InputDimension : Width;
                 layers[l] = CreateLayer(settings, inputs, Optimizers);
                 layers[l].Initialize(settings.InitializationType);
             }
 
-            outputWeights = new RecurrentTensor(settings.HiddenDimension * settings.OutputDimension, settings.OptimizerType, Optimizers);
+            outputWeights = new RecurrentTensor(Width * settings.OutputDimension, settings.OptimizerType, Optimizers);
             outputBiases = new RecurrentTensor(settings.OutputDimension, settings.OptimizerType, Optimizers);
             Span<float> weights = outputWeights.Weights;
             for (int i = 0; i < weights.Length; i++)
             {
-                weights[i] = TransformerUtils.InitialWeight(settings.InitializationType, settings.HiddenDimension, settings.OutputDimension);
+                weights[i] = TransformerUtils.InitialWeight(settings.InitializationType, Width, settings.OutputDimension);
             }
 
             tensors = Collect();
@@ -62,6 +69,7 @@ namespace ANN.Net.Recurrent
         private RecurrentNetwork(RecurrentNetwork master, ReplicaContext context)
         {
             settings = master.settings;
+            (forward, backward, directions) = (master.forward, master.backward, master.directions);
             Optimizers = new List<LearningRateOptimizer>();
             layers = master.layers.Select(x => x.Replicate(context)).ToArray();
             outputWeights = master.outputWeights.Replicate(context);
@@ -73,7 +81,14 @@ namespace ANN.Net.Recurrent
 
         public int HiddenDimension => settings.HiddenDimension;
 
-        public int LayersCount => layers.Length;
+        public int LayersCount => settings.LayersCount;
+
+        public RecurrentDirection Direction => settings.Direction;
+
+        /// <summary>
+        /// Values per step that a level passes on: the hidden vectors of its directions
+        /// </summary>
+        private int Width => settings.HiddenDimension * directions;
 
         public long ParameterCount => tensors.Sum(x => (long)x.Length);
 
@@ -130,7 +145,7 @@ namespace ANN.Net.Recurrent
 
             steps = sequence.Length;
             ReadOnlySpan<float> hidden = flat;
-            foreach (RecurrentLayer layer in layers) hidden = layer.Propagate(hidden, steps);
+            for (int level = 0; level < settings.LayersCount; level++) hidden = PropagateLevel(level, hidden, level == 0 ? inputs : Width);
 
             if (topHidden.Length < hidden.Length) topHidden = new float[hidden.Length];
             hidden.CopyTo(topHidden);
@@ -138,7 +153,7 @@ namespace ANN.Net.Recurrent
             var outputs = new Quad[steps][];
             for (int t = 0; t < steps; t++)
             {
-                outputs[t] = Output(hidden.Slice(t * settings.HiddenDimension, settings.HiddenDimension));
+                outputs[t] = Output(hidden.Slice(t * Width, Width));
             }
 
             Values = outputs;
@@ -198,6 +213,7 @@ namespace ANN.Net.Recurrent
         public Quad[] Step(Quad[] input)
         {
             ArgumentNullException.ThrowIfNull(input);
+            if (backward) throw new NotSupportedException("A network that reads sequences backwards needs the whole sequence; use Propagate");
             if (input.Length != settings.InputDimension)
                 throw new ArgumentException($"Expected {settings.InputDimension} inputs but found {input.Length}", nameof(input));
 
@@ -236,7 +252,7 @@ namespace ANN.Net.Recurrent
         /// </summary>
         private void Train(Quad[][] errors)
         {
-            int hiddenSize = settings.HiddenDimension, outputs = settings.OutputDimension;
+            int hiddenSize = Width, outputs = settings.OutputDimension;
             var hiddenGradients = new float[steps * hiddenSize];
             var deltas = new float[outputs];
             for (int t = 0; t < steps; t++)
@@ -248,7 +264,10 @@ namespace ANN.Net.Recurrent
             }
 
             float[] gradients = hiddenGradients;
-            for (int l = layers.Length - 1; l >= 0; l--) gradients = layers[l].Backpropagate(gradients);
+            for (int level = settings.LayersCount - 1; level >= 0; level--)
+            {
+                gradients = BackpropagateLevel(level, gradients, level == 0 ? settings.InputDimension : Width);
+            }
 
             if (settings.GradientClipping > 0)
             {
@@ -261,6 +280,77 @@ namespace ANN.Net.Recurrent
             }
 
             foreach (RecurrentTensor tensor in tensors) tensor.Apply();
+        }
+
+        /// <summary>
+        /// The hidden vectors of all steps of one level: those of a single forward layer as it gives them, otherwise
+        /// the forward and the backward vector of every step one after the other
+        /// </summary>
+        private ReadOnlySpan<float> PropagateLevel(int level, ReadOnlySpan<float> input, int inputWidth)
+        {
+            if (!backward) return layers[level].Propagate(input, steps);
+
+            int hidden = settings.HiddenDimension, width = Width, direction = 0;
+            var output = new float[steps * width];
+            if (forward)
+            {
+                ReadOnlySpan<float> states = layers[level * directions].Propagate(input, steps);
+                for (int t = 0; t < steps; t++) states.Slice(t * hidden, hidden).CopyTo(output.AsSpan(t * width, hidden));
+                direction = 1;
+            }
+
+            ReadOnlySpan<float> reversed = layers[(level * directions) + direction].Propagate(Reverse(input, inputWidth), steps);
+            for (int t = 0; t < steps; t++)
+            {
+                reversed.Slice((steps - 1 - t) * hidden, hidden).CopyTo(output.AsSpan((t * width) + (direction * hidden), hidden));
+            }
+
+            return output;
+        }
+
+        /// <summary>
+        /// Back through one level with the gradient of its hidden vectors; returns the gradient of its inputs
+        /// </summary>
+        private float[] BackpropagateLevel(int level, float[] gradients, int inputWidth)
+        {
+            if (!backward) return layers[level].Backpropagate(gradients);
+
+            int hidden = settings.HiddenDimension, width = Width, direction = 0;
+            var inputGradients = new float[steps * inputWidth];
+            var part = new float[steps * hidden];
+            if (forward)
+            {
+                for (int t = 0; t < steps; t++) gradients.AsSpan(t * width, hidden).CopyTo(part.AsSpan(t * hidden, hidden));
+                layers[level * directions].Backpropagate(part).CopyTo(inputGradients, 0);
+                direction = 1;
+            }
+
+            // the backward layer saw step t at position steps - 1 - t
+            for (int t = 0; t < steps; t++)
+            {
+                gradients.AsSpan((t * width) + (direction * hidden), hidden).CopyTo(part.AsSpan((steps - 1 - t) * hidden, hidden));
+            }
+
+            float[] reversed = layers[(level * directions) + direction].Backpropagate(part);
+            for (int t = 0; t < steps; t++)
+            {
+                Axpy(1, reversed.AsSpan((steps - 1 - t) * inputWidth, inputWidth), inputGradients.AsSpan(t * inputWidth, inputWidth));
+            }
+
+            return inputGradients;
+        }
+
+        private float[] Reverse(ReadOnlySpan<float> sequence, int width)
+        {
+            var reversed = new float[steps * width];
+            for (int t = 0; t < steps; t++) sequence.Slice(t * width, width).CopyTo(reversed.AsSpan((steps - 1 - t) * width, width));
+            return reversed;
+        }
+
+        private static (bool Forward, bool Backward, int Directions) Directions(RecurrentNetworkSettings settings)
+        {
+            bool forward = (settings.Direction & RecurrentDirection.Forward) != 0, backward = (settings.Direction & RecurrentDirection.Backward) != 0;
+            return (forward, backward, (forward ? 1 : 0) + (backward ? 1 : 0));
         }
 
         private Quad Loss(Quad target, Quad predicted)
@@ -295,6 +385,8 @@ namespace ANN.Net.Recurrent
             if (!(settings.GradientClipping >= 0) || float.IsInfinity(settings.GradientClipping))
                 throw new ArgumentException("Must be 0 or a positive number", nameof(settings.GradientClipping));
             if (!float.IsFinite(settings.ForgetGateBias)) throw new ArgumentException("Must be a finite number", nameof(settings.ForgetGateBias));
+            if (settings.Direction is not (RecurrentDirection.Forward or RecurrentDirection.Backward or RecurrentDirection.Both))
+                throw new ArgumentException("Must be Forward, Backward or Both", nameof(settings.Direction));
         }
     }
 }
