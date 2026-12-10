@@ -56,7 +56,8 @@ namespace ANN.Net.Abstractions.Settings
 
     /// <summary>
     /// 2-D convolution: <see cref="Filters"/> kernels of <see cref="KernelHeight"/> x <see cref="KernelWidth"/> over all
-    /// input channels, moved by <see cref="Stride"/>, over the input surrounded by <see cref="Padding"/> zeros
+    /// input channels (of their group), moved by <see cref="Stride"/>, over the input surrounded by <see cref="Padding"/>
+    /// zeros. The output is (input + 2 · padding - dilation · (kernel - 1) - 1) / stride + 1 high and wide
     /// </summary>
     public class ConvolutionLayerSettings : ConvolutionalLayerSettings
     {
@@ -88,6 +89,98 @@ namespace ANN.Net.Abstractions.Settings
         /// Whether every filter has a bias; convolutions followed by batch normalization usually have none
         /// </summary>
         public bool UseBias { get; set; } = true;
+
+        /// <summary>
+        /// Rows and columns between the input values a kernel reads (1 for neighbours); a 3x3 kernel with dilation 2
+        /// covers 5x5 values, so stacked dilated ("atrous") convolutions see far without pooling
+        /// </summary>
+        public int Dilation { get; set; } = 1;
+
+        /// <summary>
+        /// The input channels and the filters are split into this many groups, and every filter reads only the channels
+        /// of its group, which divides the weights and the work by the groups. It must divide both. As many groups as
+        /// input channels make a depthwise convolution (one kernel per channel), which with a 1x1 convolution after it is
+        /// the depthwise separable convolution of MobileNet
+        /// </summary>
+        public int Groups { get; set; } = 1;
+    }
+
+    /// <summary>
+    /// 1-D convolution along the columns of an input one row high, as for time series and token sequences: give the
+    /// network <c>InputHeight = 1</c>, the features as channels and the steps as columns. <see cref="Filters"/> kernels of
+    /// <see cref="KernelSize"/> steps move by <see cref="Stride"/> over the sequence with <see cref="Padding"/> zeros at
+    /// both ends
+    /// </summary>
+    public class Convolution1DLayerSettings : ConvolutionalLayerSettings
+    {
+        public int Filters { get; set; } = 1;
+
+        public int KernelSize { get; set; } = 3;
+
+        public int Stride { get; set; } = 1;
+
+        public int Padding { get; set; }
+
+        /// <summary>
+        /// Steps between the values a kernel reads; see <see cref="ConvolutionLayerSettings.Dilation"/>
+        /// </summary>
+        public int Dilation { get; set; } = 1;
+
+        /// <summary>
+        /// See <see cref="ConvolutionLayerSettings.Groups"/>
+        /// </summary>
+        public int Groups { get; set; } = 1;
+
+        public ActivationTypes ActivationType { get; set; } = ActivationTypes.RELU;
+
+        public bool UseBias { get; set; } = true;
+    }
+
+    /// <summary>
+    /// Max or average over windows of <see cref="Size"/> steps of an input one row high; see
+    /// <see cref="Convolution1DLayerSettings"/>
+    /// </summary>
+    public class Pooling1DLayerSettings : ConvolutionalLayerSettings
+    {
+        public PoolingType Type { get; set; } = PoolingType.Max;
+
+        public int Size { get; set; } = 2;
+
+        /// <summary>
+        /// Step between windows; 0 means <see cref="Size"/>
+        /// </summary>
+        public int Stride { get; set; }
+
+        /// <summary>
+        /// Steps added at both ends that windows may cover but that never count; smaller than <see cref="Size"/>
+        /// </summary>
+        public int Padding { get; set; }
+    }
+
+    /// <summary>
+    /// Enlarges every channel <see cref="ScaleHeight"/> times in height and <see cref="ScaleWidth"/> times in width,
+    /// without weights, as in U-Nets and decoders; a convolution after it learns what a transposed convolution would,
+    /// without its checkerboard patterns
+    /// </summary>
+    public class UpsamplingLayerSettings : ConvolutionalLayerSettings
+    {
+        public int ScaleHeight { get; set; } = 2;
+
+        public int ScaleWidth { get; set; } = 2;
+
+        /// <summary>
+        /// Sets <see cref="ScaleHeight"/> and <see cref="ScaleWidth"/> to the same value
+        /// </summary>
+        public int Scale
+        {
+            set
+            {
+                ScaleHeight = value;
+                ScaleWidth = value;
+            }
+        }
+
+        public UpsamplingMode Mode { get; set; } = UpsamplingMode.Nearest;
     }
 
     /// <summary>

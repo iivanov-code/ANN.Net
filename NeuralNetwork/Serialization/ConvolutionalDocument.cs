@@ -40,7 +40,10 @@ namespace ANN.Net.Serialization
         Residual = 5,
         TransposedConvolution = 6,
         Reshape = 7,
-        Dropout = 8
+        Dropout = 8,
+        Convolution1D = 9,
+        Pooling1D = 10,
+        Upsampling = 11
     }
 
     internal sealed class ConvolutionalLayerDocument
@@ -59,6 +62,17 @@ namespace ANN.Net.Serialization
         public int? Padding { get; set; }
 
         public bool? UseBias { get; set; }
+
+        public int? Dilation { get; set; }
+
+        public int? Groups { get; set; }
+
+        // upsampling
+        public int? ScaleHeight { get; set; }
+
+        public int? ScaleWidth { get; set; }
+
+        public UpsamplingMode? Mode { get; set; }
 
         // transposed convolution
         public int? OutputPadding { get; set; }

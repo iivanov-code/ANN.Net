@@ -7,7 +7,7 @@ namespace ANN.Net.Onnx
 {
     /// <summary>
     /// ONNX graph of a convolutional network: the flat input is reshaped to [batch, channels, height, width], then
-    /// Conv, ConvTranspose, BatchNormalization, MaxPool / AveragePool / GlobalAveragePool, residual Add, Reshape, Flatten
+    /// Conv, ConvTranspose, BatchNormalization, MaxPool / AveragePool / GlobalAveragePool, Resize, residual Add, Reshape, Flatten
     /// and MatMul + Add with their activations follow, and Softmax for soft-max outputs. Batch normalization uses its running averages, so the
     /// model computes what the network computes when it is not training
     /// </summary>
@@ -60,15 +60,17 @@ namespace ANN.Net.Onnx
                 case ConvolutionLayer convolution:
                     value = Spatial(value, layer.InputShape, ref flat);
                     string weights = graph.WeightTensor("conv_weights", Floats(convolution.Weights), options.WeightPrecision, 0,
-                                                       convolution.OutputShape.Channels, convolution.InputShape.Channels, convolution.KernelHeight, convolution.KernelWidth);
+                                                       convolution.OutputShape.Channels, convolution.ChannelsPerGroup, convolution.KernelHeight, convolution.KernelWidth);
                     string[] inputs = convolution.Biases == null
                         ? new[] { value, weights }
                         : new[] { value, weights, graph.FloatTensor("conv_biases", Floats(convolution.Biases), convolution.OutputShape.Channels) };
                     value = graph.Node("Conv", inputs, w =>
                     {
                         OnnxGraph.IntsAttribute("kernel_shape", convolution.KernelHeight, convolution.KernelWidth)(w);
-                        OnnxGraph.IntsAttribute("strides", convolution.Stride, convolution.Stride)(w);
-                        OnnxGraph.IntsAttribute("pads", convolution.Padding, convolution.Padding, convolution.Padding, convolution.Padding)(w);
+                        OnnxGraph.IntsAttribute("strides", convolution.Stride.Height, convolution.Stride.Width)(w);
+                        OnnxGraph.IntsAttribute("pads", convolution.Padding.Height, convolution.Padding.Width, convolution.Padding.Height, convolution.Padding.Width)(w);
+                        OnnxGraph.IntsAttribute("dilations", convolution.Dilation.Height, convolution.Dilation.Width)(w);
+                        OnnxGraph.IntAttribute("group", convolution.Groups)(w);
                     });
                     return OnnxActivations.Apply(graph, value, convolution.ActivationType);
 
@@ -100,10 +102,20 @@ namespace ANN.Net.Onnx
                     value = Spatial(value, layer.InputShape, ref flat);
                     return graph.Node(pooling.Type == PoolingType.Max ? "MaxPool" : "AveragePool", new[] { value }, w =>
                     {
-                        OnnxGraph.IntsAttribute("kernel_shape", pooling.Size, pooling.Size)(w);
-                        OnnxGraph.IntsAttribute("strides", pooling.Stride, pooling.Stride)(w);
-                        OnnxGraph.IntsAttribute("pads", pooling.Padding, pooling.Padding, pooling.Padding, pooling.Padding)(w);
+                        OnnxGraph.IntsAttribute("kernel_shape", pooling.Size.Height, pooling.Size.Width)(w);
+                        OnnxGraph.IntsAttribute("strides", pooling.Stride.Height, pooling.Stride.Width)(w);
+                        OnnxGraph.IntsAttribute("pads", pooling.Padding.Height, pooling.Padding.Width, pooling.Padding.Height, pooling.Padding.Width)(w);
                     });
+
+                case UpsamplingLayer upsampling:
+                    value = Spatial(value, layer.InputShape, ref flat);
+                    string scales = graph.FloatTensor("resize_scales", new float[] { 1, 1, upsampling.Scale.Height, upsampling.Scale.Width }, 4);
+                    return graph.Node("Resize", new[] { value, string.Empty, scales }, upsampling.Mode == UpsamplingMode.Nearest
+                        ? OnnxGraph.Attributes(OnnxGraph.StringAttribute("mode", "nearest"),
+                                               OnnxGraph.StringAttribute("coordinate_transformation_mode", "asymmetric"),
+                                               OnnxGraph.StringAttribute("nearest_mode", "floor"))
+                        : OnnxGraph.Attributes(OnnxGraph.StringAttribute("mode", "linear"),
+                                               OnnxGraph.StringAttribute("coordinate_transformation_mode", "pytorch_half_pixel")));
 
                 case BatchNormalizationLayer normalization:
                     value = Spatial(value, layer.InputShape, ref flat);

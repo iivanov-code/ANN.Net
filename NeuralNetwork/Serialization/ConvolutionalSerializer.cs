@@ -36,13 +36,15 @@ namespace ANN.Net.Serialization
                 case ConvolutionLayer convolution:
                     return new ConvolutionalLayerDocument
                     {
-                        Type = ConvolutionalLayerType.Convolution,
+                        Type = convolution.IsOneDimensional ? ConvolutionalLayerType.Convolution1D : ConvolutionalLayerType.Convolution,
                         Activation = convolution.ActivationType,
                         Filters = convolution.OutputShape.Channels,
-                        KernelHeight = convolution.KernelHeight,
+                        KernelHeight = convolution.IsOneDimensional ? null : convolution.KernelHeight,
                         KernelWidth = convolution.KernelWidth,
-                        Stride = convolution.Stride,
-                        Padding = convolution.Padding,
+                        Stride = convolution.Stride.Width,
+                        Padding = convolution.Padding.Width,
+                        Dilation = convolution.Dilation.Width == 1 ? null : convolution.Dilation.Width,
+                        Groups = convolution.Groups == 1 ? null : convolution.Groups,
                         UseBias = convolution.Biases != null,
                         Weights = ToDocument(convolution.Weights),
                         Biases = convolution.Biases == null ? null : ToDocument(convolution.Biases)
@@ -84,11 +86,20 @@ namespace ANN.Net.Serialization
                 case PoolingLayer pooling:
                     return new ConvolutionalLayerDocument
                     {
-                        Type = ConvolutionalLayerType.Pooling,
+                        Type = pooling.IsOneDimensional ? ConvolutionalLayerType.Pooling1D : ConvolutionalLayerType.Pooling,
                         Pooling = pooling.Type,
-                        Size = pooling.Size,
-                        Stride = pooling.Stride,
-                        Padding = pooling.Padding
+                        Size = pooling.Size.Width,
+                        Stride = pooling.Stride.Width,
+                        Padding = pooling.Padding.Width
+                    };
+
+                case UpsamplingLayer upsampling:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.Upsampling,
+                        ScaleHeight = upsampling.Scale.Height,
+                        ScaleWidth = upsampling.Scale.Width,
+                        Mode = upsampling.Mode
                     };
 
                 case DenseLayer dense:
@@ -190,7 +201,39 @@ namespace ANN.Net.Serialization
                         Stride = Required(layer.Stride, nameof(layer.Stride)),
                         Padding = Required(layer.Padding, nameof(layer.Padding)),
                         ActivationType = Required(layer.Activation, nameof(layer.Activation)),
-                        UseBias = layer.UseBias ?? true
+                        UseBias = layer.UseBias ?? true,
+                        Dilation = layer.Dilation ?? 1,
+                        Groups = layer.Groups ?? 1
+                    };
+
+                case ConvolutionalLayerType.Convolution1D:
+                    return new Convolution1DLayerSettings
+                    {
+                        Filters = Required(layer.Filters, nameof(layer.Filters)),
+                        KernelSize = Required(layer.KernelWidth, nameof(layer.KernelWidth)),
+                        Stride = Required(layer.Stride, nameof(layer.Stride)),
+                        Padding = Required(layer.Padding, nameof(layer.Padding)),
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation)),
+                        UseBias = layer.UseBias ?? true,
+                        Dilation = layer.Dilation ?? 1,
+                        Groups = layer.Groups ?? 1
+                    };
+
+                case ConvolutionalLayerType.Pooling1D:
+                    return new Pooling1DLayerSettings
+                    {
+                        Type = Required(layer.Pooling, nameof(layer.Pooling)),
+                        Size = Required(layer.Size, nameof(layer.Size)),
+                        Stride = Required(layer.Stride, nameof(layer.Stride)),
+                        Padding = layer.Padding ?? 0
+                    };
+
+                case ConvolutionalLayerType.Upsampling:
+                    return new UpsamplingLayerSettings
+                    {
+                        ScaleHeight = Required(layer.ScaleHeight, nameof(layer.ScaleHeight)),
+                        ScaleWidth = Required(layer.ScaleWidth, nameof(layer.ScaleWidth)),
+                        Mode = Required(layer.Mode, nameof(layer.Mode))
                     };
 
                 case ConvolutionalLayerType.TransposedConvolution:

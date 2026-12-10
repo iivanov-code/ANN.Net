@@ -475,8 +475,19 @@ Quad loss = cnn.Backpropagate(oneHotTarget);       // trains on that image
 ```
 
 - **Convolution layers** take a number of filters, a kernel size (`KernelSize`, or `KernelHeight` and `KernelWidth`),
-  a stride, zero padding (smaller than the kernel) and an activation.
+  a stride, zero padding (smaller than the kernel) and an activation. `Dilation` spreads the kernel (dilated or
+  atrous convolution: a 3 × 3 kernel with dilation 2 covers 5 × 5 values), and `Groups` splits the channels and
+  filters into groups that only see each other (grouped convolution; as many groups as input channels make a depthwise
+  convolution, which with a 1 × 1 convolution after it is MobileNet's depthwise separable convolution).
 - **Pooling layers** take the max or the average over `Size` × `Size` windows, with a stride that defaults to `Size`.
+- **Upsampling layers** (`UpsamplingLayerSettings`) enlarge every channel by whole factors per axis, by repeating
+  values (`Nearest`) or by bilinear interpolation (`Bilinear`, as PyTorch with `align_corners=False`). They have no
+  weights; with a convolution after them they enlarge images in U-Nets and decoders without the checkerboard
+  patterns of transposed convolutions.
+- **1-D layers** (`Convolution1DLayerSettings`, `Pooling1DLayerSettings`) work on inputs one row high, for time series
+  and token sequences: the features are the channels and the steps the columns (`InputHeight = 1`). They take the
+  same options along the steps, dilation and groups included, and `GlobalAveragePoolingLayerSettings` averages over all
+  steps.
 - **Dense layers** flatten their input and may only be followed by other dense layers, unless a **reshape layer**
   (`ReshapeLayerSettings(channels, height, width)`) turns their values into an image again.
 - **Transposed convolution layers** enlarge an image (see below).
@@ -556,6 +567,13 @@ sizes, the adjoint of a convolution, the gradients against finite differences, t
 images from latent codes, that batch training does not depend on the number of threads, that saved, compacted and
 exported decoders compute the same values, and that a VAE with a convolutional encoder and decoder learns 14 images
 of bars (mean squared reconstruction error below 0.005, from 0.25).
+
+Dilated, grouped, depthwise and 1-D convolutions, 1-D pooling and upsampling also train in batches, save and load,
+compact and export to ONNX (`Conv` with `dilations` and `group`, `Resize`). The tests compare every gradient with
+finite differences, a dilated kernel with the larger kernel that has zeros between its values, a grouped convolution
+with separate convolutions of its groups, 1-D layers with sums written out, upsampling with PyTorch's values, and the
+outputs of networks that use all of them before and after saving, compacting (32, 16 and 8 bits) and running the ONNX
+export in ONNX Runtime.
 
 ### 1-D convolution in layered networks
 

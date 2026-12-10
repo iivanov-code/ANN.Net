@@ -89,13 +89,16 @@ namespace ANN.Net.Compact
                 byte kind = reader.ReadByte();
                 operations[i] = kind switch
                 {
-                    1 => Convolution.Read(reader, precision),
+                    1 => Convolution.Read(reader, precision, general: false),
                     2 => ScaleShift.Read(reader),
-                    3 => Pooling.Read(reader),
+                    3 => Pooling.Read(reader, general: false),
                     4 => GlobalAverage.Read(reader),
                     5 => Residual.Read(reader, precision, inputSize, depth),
                     6 => Dense.Read(reader, precision),
                     7 => TransposedConvolution.Read(reader, precision),
+                    8 => Convolution.Read(reader, precision, general: true),
+                    9 => Pooling.Read(reader, general: true),
+                    10 => Upsampling.Read(reader),
                     _ => throw new InvalidDataException($"Unknown operation {kind}")
                 };
 
@@ -225,6 +228,10 @@ namespace ANN.Net.Compact
                         operations.Add(new Pooling(pooling));
                         break;
 
+                    case UpsamplingLayer upsampling:
+                        operations.Add(new Upsampling(upsampling));
+                        break;
+
                     case GlobalAveragePoolingLayer pooling:
                         operations.Add(new GlobalAverage(pooling.InputShape));
                         break;
@@ -300,8 +307,9 @@ namespace ANN.Net.Compact
         }
 
         /// <summary>
-        /// Convolution as one matrix product per output position: the input patch under the kernel (channels x kernel
-        /// height x kernel width values, 0 outside the image) times the weights of all filters
+        /// Convolution as one matrix product per output position and group: the input patch under the kernel (the
+        /// channels of the group x kernel height x kernel width values, 0 outside the image) times the weights of the
+        /// group's filters
         /// </summary>
         private sealed class Convolution : IOperation
         {
@@ -309,19 +317,20 @@ namespace ANN.Net.Compact
             private static float[] buffer;
 
             private readonly Shape input, output;
-            private readonly int kernelHeight, kernelWidth, stride, padding;
+            private readonly int kernelHeight, kernelWidth, groups;
+            private readonly Pair stride, padding, dilation;
             private readonly float[] bias;
             private readonly CompactActivation activation;
-            private float[] transposed;
-            private WeightMatrix weights;
+            private float[][] transposed;
+            private WeightMatrix[] weights;
 
             public Convolution(ConvolutionLayer layer)
                 : this(layer, Floats(layer.Weights), Floats(layer.Biases), layer.ActivationType)
             {
             }
 
-            private Convolution(Shape input, Shape output, int kernelHeight, int kernelWidth, int stride, int padding, float[] bias,
-                                ActivationTypes activationType, WeightMatrix weights)
+            private Convolution(Shape input, Shape output, int kernelHeight, int kernelWidth, Pair stride, Pair padding, Pair dilation, int groups,
+                                float[] bias, ActivationTypes activationType, WeightMatrix[] weights)
             {
                 this.input = input;
                 this.output = output;
@@ -329,6 +338,8 @@ namespace ANN.Net.Compact
                 this.kernelWidth = kernelWidth;
                 this.stride = stride;
                 this.padding = padding;
+                this.dilation = dilation;
+                this.groups = groups;
                 this.bias = bias;
                 activation = Function(activationType);
                 this.weights = weights;
@@ -338,38 +349,74 @@ namespace ANN.Net.Compact
 
             public int OutputSize => output.Size;
 
+            private int FiltersPerGroup => output.Channels / groups;
+
+            private int PatchSize => input.Channels / groups * kernelHeight * kernelWidth;
+
             public void Write(BinaryWriter writer)
             {
-                writer.Write((byte)1);
+                writer.Write((byte)8);
                 WriteShape(writer, input);
                 WriteShape(writer, output);
                 writer.Write(kernelHeight);
                 writer.Write(kernelWidth);
-                writer.Write(stride);
-                writer.Write(padding);
+                foreach (Pair pair in new[] { stride, padding, dilation })
+                {
+                    writer.Write(pair.Height);
+                    writer.Write(pair.Width);
+                }
+
+                writer.Write(groups);
                 writer.WriteArray(bias);
                 writer.Write((int)activation.Type);
-                weights.Write(writer);
+                foreach (WeightMatrix matrix in weights) matrix.Write(writer);
             }
 
-            public static Convolution Read(BinaryReader reader, WeightPrecision precision)
+            /// <param name="general">Operation 8, with a stride, padding and dilation per axis and groups; operation 1
+            /// has one stride and padding and neither</param>
+            public static Convolution Read(BinaryReader reader, WeightPrecision precision, bool general)
             {
                 Shape input = ReadShape(reader), output = ReadShape(reader);
-                int kernelHeight = reader.ReadInt32(), kernelWidth = reader.ReadInt32(), stride = reader.ReadInt32(), padding = reader.ReadInt32();
+                int kernelHeight = reader.ReadInt32(), kernelWidth = reader.ReadInt32();
+                Pair stride, padding, dilation = 1;
+                int groups = 1;
+                if (general)
+                {
+                    stride = new Pair(reader.ReadInt32(), reader.ReadInt32());
+                    padding = new Pair(reader.ReadInt32(), reader.ReadInt32());
+                    dilation = new Pair(reader.ReadInt32(), reader.ReadInt32());
+                    groups = reader.ReadInt32();
+                }
+                else
+                {
+                    stride = reader.ReadInt32();
+                    padding = reader.ReadInt32();
+                }
+
                 float[] bias = reader.ReadArray<float>(true);
                 ActivationTypes activation = reader.ReadActivation();
-                WeightMatrix weights = WeightMatrix.Read(reader);
 
-                CompactIO.Require(kernelHeight > 0 && kernelWidth > 0 && stride > 0 && padding >= 0, "Invalid convolution");
-                CompactIO.Require(output.Height == ((input.Height + (2 * padding) - kernelHeight) / stride) + 1
-                                  && output.Width == ((input.Width + (2 * padding) - kernelWidth) / stride) + 1, "The convolution output does not fit its input");
-                CompactIO.Require(weights.Rows == input.Channels * kernelHeight * kernelWidth && weights.Columns == output.Channels && weights.Precision == precision,
-                                  "The convolution weights do not fit its kernel");
+                CompactIO.Require(kernelHeight > 0 && kernelWidth > 0 && stride.Height > 0 && stride.Width > 0 && padding.Height >= 0 && padding.Width >= 0
+                                  && dilation.Height > 0 && dilation.Width > 0, "Invalid convolution");
+                CompactIO.Require(groups > 0 && input.Channels % groups == 0 && output.Channels % groups == 0, "Invalid convolution groups");
+                int extentHeight = (dilation.Height * (kernelHeight - 1)) + 1, extentWidth = (dilation.Width * (kernelWidth - 1)) + 1;
+                CompactIO.Require(input.Height + (2 * padding.Height) >= extentHeight && input.Width + (2 * padding.Width) >= extentWidth
+                                  && output.Height == ((input.Height + (2 * padding.Height) - extentHeight) / stride.Height) + 1
+                                  && output.Width == ((input.Width + (2 * padding.Width) - extentWidth) / stride.Width) + 1, "The convolution output does not fit its input");
                 CompactIO.Require(bias == null || bias.Length == output.Channels, "The convolution needs one bias per filter");
-                return new Convolution(input, output, kernelHeight, kernelWidth, stride, padding, bias, activation, weights);
+
+                var weights = new WeightMatrix[groups];
+                for (int g = 0; g < groups; g++)
+                {
+                    weights[g] = WeightMatrix.Read(reader);
+                    CompactIO.Require(weights[g].Rows == input.Channels / groups * kernelHeight * kernelWidth && weights[g].Columns == output.Channels / groups
+                                      && weights[g].Precision == precision, "The convolution weights do not fit its kernel");
+                }
+
+                return new Convolution(input, output, kernelHeight, kernelWidth, stride, padding, dilation, groups, bias, activation, weights);
             }
 
-            /// <param name="filterWeights">Filter by filter, as the layer keeps them: [filter, channel, ky, kx]</param>
+            /// <param name="filterWeights">Filter by filter, as the layer keeps them: [filter, channel of its group, ky, kx]</param>
             private Convolution(ConvolutionLayer layer, float[] filterWeights, float[] bias, ActivationTypes activationType)
             {
                 input = layer.InputShape;
@@ -378,22 +425,30 @@ namespace ANN.Net.Compact
                 kernelWidth = layer.KernelWidth;
                 stride = layer.Stride;
                 padding = layer.Padding;
+                dilation = layer.Dilation;
+                groups = layer.Groups;
                 this.bias = bias;
                 activation = Function(activationType);
 
-                int filters = output.Channels, patch = filterWeights.Length / filters;
-                transposed = new float[filterWeights.Length];
-                for (int f = 0; f < filters; f++)
+                // one matrix per group: a row per patch value, a column per filter of the group
+                int filters = FiltersPerGroup, patch = PatchSize;
+                transposed = new float[groups][];
+                for (int g = 0; g < groups; g++)
                 {
-                    for (int k = 0; k < patch; k++) transposed[(k * filters) + f] = filterWeights[(f * patch) + k];
+                    transposed[g] = new float[patch * filters];
+                    for (int f = 0; f < filters; f++)
+                    {
+                        int filter = (g * filters) + f;
+                        for (int k = 0; k < patch; k++) transposed[g][(k * filters) + f] = filterWeights[(filter * patch) + k];
+                    }
                 }
             }
 
-            public IEnumerable<float[]> Weights => new[] { transposed };
+            public IEnumerable<float[]> Weights => transposed;
 
             public void Seal(float threshold, WeightPrecision precision)
             {
-                weights = WeightMatrix.Create(Pruned(transposed, threshold), transposed.Length / output.Channels, output.Channels, precision, owned: true);
+                weights = transposed.Select(x => WeightMatrix.Create(Pruned(x, threshold), PatchSize, FiltersPerGroup, precision, owned: true)).ToArray();
                 transposed = null;
             }
 
@@ -418,9 +473,9 @@ namespace ANN.Net.Compact
                 return new Convolution(convolution, weights, bias, normalization.ActivationType);
             }
 
-            public long ParameterCount => weights.StoredValues + (bias?.Length ?? 0);
+            public long ParameterCount => weights.Sum(x => x.StoredValues) + (bias?.Length ?? 0);
 
-            public long SizeInBytes => weights.SizeInBytes + (4L * (bias?.Length ?? 0));
+            public long SizeInBytes => weights.Sum(x => x.SizeInBytes) + (4L * (bias?.Length ?? 0));
 
             public int Count => 1;
 
@@ -432,7 +487,7 @@ namespace ANN.Net.Compact
             public float[] Run(float[] values, bool parallel)
             {
                 var result = new float[output.Size];
-                long work = (long)output.Height * output.Width * weights.Rows * weights.Columns;
+                long work = (long)output.Height * output.Width * PatchSize * output.Channels;
 
                 if (parallel && Environment.ProcessorCount > 1 && output.Height > 1 && work >= ParallelWork)
                 {
@@ -455,8 +510,8 @@ namespace ANN.Net.Compact
 
             private void Rows(float[] values, float[] result, int firstRow, int endRow)
             {
-                int filters = output.Channels, positions = output.Height * output.Width;
-                int patchSize = weights.Rows;
+                int filters = FiltersPerGroup, positions = output.Height * output.Width;
+                int patchSize = PatchSize;
 
                 int needed = Tile * (patchSize + filters);
                 if (buffer == null || buffer.Length < needed) buffer = new float[needed];
@@ -467,40 +522,44 @@ namespace ANN.Net.Compact
                 for (int first = firstRow * output.Width; first < end; first += Tile)
                 {
                     int count = Math.Min(Tile, end - first);
-                    for (int t = 0; t < count; t++)
+                    for (int g = 0; g < groups; g++)
                     {
-                        int position = first + t;
-                        Patch(values, position / output.Width, position % output.Width, patches.Slice(t * patchSize, patchSize));
+                        for (int t = 0; t < count; t++)
+                        {
+                            int position = first + t;
+                            Patch(values, g, position / output.Width, position % output.Width, patches.Slice(t * patchSize, patchSize));
 
-                        Span<float> sum = sums.Slice(t * filters, filters);
-                        if (bias == null) sum.Clear();
-                        else bias.CopyTo(sum);
-                    }
+                            Span<float> sum = sums.Slice(t * filters, filters);
+                            if (bias == null) sum.Clear();
+                            else bias.AsSpan(g * filters, filters).CopyTo(sum);
+                        }
 
-                    weights.MultiplyAddBatch(patches, patchSize, sums, filters, count);
+                        weights[g].MultiplyAddBatch(patches, patchSize, sums, filters, count);
 
-                    for (int t = 0; t < count; t++)
-                    {
-                        ReadOnlySpan<float> sum = sums.Slice(t * filters, filters);
-                        for (int f = 0; f < filters; f++) result[(f * positions) + first + t] = sum[f];
+                        for (int t = 0; t < count; t++)
+                        {
+                            ReadOnlySpan<float> sum = sums.Slice(t * filters, filters);
+                            for (int f = 0; f < filters; f++) result[(((g * filters) + f) * positions) + first + t] = sum[f];
+                        }
                     }
                 }
             }
 
             /// <summary>
-            /// Input values under the kernel at output position (oy, ox), channel by channel, 0 outside the image
+            /// Input values of group <paramref name="group"/> under the kernel at output position (oy, ox), channel by
+            /// channel, 0 outside the image
             /// </summary>
-            private void Patch(float[] values, int oy, int ox, Span<float> patch)
+            private void Patch(float[] values, int group, int oy, int ox, Span<float> patch)
             {
-                int channels = input.Channels, height = input.Height, width = input.Width;
-                int top = (oy * stride) - padding, left = (ox * stride) - padding;
+                int channels = input.Channels / groups, height = input.Height, width = input.Width;
+                int top = (oy * stride.Height) - padding.Height, left = (ox * stride.Width) - padding.Width;
                 int k = 0;
                 for (int c = 0; c < channels; c++)
                 {
-                    int channelStart = c * height * width;
+                    int channelStart = ((group * channels) + c) * height * width;
                     for (int ky = 0; ky < kernelHeight; ky++)
                     {
-                        int iy = top + ky;
+                        int iy = top + (ky * dilation.Height);
                         if (iy < 0 || iy >= height)
                         {
                             patch.Slice(k, kernelWidth).Clear();
@@ -509,7 +568,7 @@ namespace ANN.Net.Compact
                         }
 
                         int rowStart = channelStart + (iy * width);
-                        if (left >= 0 && left + kernelWidth <= width)
+                        if (dilation.Width == 1 && left >= 0 && left + kernelWidth <= width)
                         {
                             values.AsSpan(rowStart + left, kernelWidth).CopyTo(patch.Slice(k, kernelWidth));
                             k += kernelWidth;
@@ -518,7 +577,7 @@ namespace ANN.Net.Compact
 
                         for (int kx = 0; kx < kernelWidth; kx++)
                         {
-                            int ix = left + kx;
+                            int ix = left + (kx * dilation.Width);
                             patch[k++] = ix >= 0 && ix < width ? values[rowStart + ix] : 0;
                         }
                     }
@@ -755,21 +814,38 @@ namespace ANN.Net.Compact
 
             public void Write(BinaryWriter writer)
             {
-                writer.Write((byte)3);
+                writer.Write((byte)9);
                 WriteShape(writer, layer.InputShape);
                 writer.Write((int)layer.Type);
-                writer.Write(layer.Size);
-                writer.Write(layer.Stride);
-                writer.Write(layer.Padding);
+                foreach (Pair pair in new[] { layer.Size, layer.Stride, layer.Padding })
+                {
+                    writer.Write(pair.Height);
+                    writer.Write(pair.Width);
+                }
             }
 
-            public static Pooling Read(BinaryReader reader)
+            /// <param name="general">Operation 9, with a size, stride and padding per axis; operation 3 has one of each</param>
+            public static Pooling Read(BinaryReader reader, bool general)
             {
                 Shape input = ReadShape(reader);
                 var type = (PoolingType)reader.ReadInt32();
-                int size = reader.ReadInt32(), stride = reader.ReadInt32(), padding = reader.ReadInt32();
-                CompactIO.Require(Enum.IsDefined(type) && size > 0 && stride > 0 && padding >= 0 && padding < size
-                                  && input.Height + (2 * padding) >= size && input.Width + (2 * padding) >= size, "Invalid pooling");
+                Pair size, stride, padding;
+                if (general)
+                {
+                    size = new Pair(reader.ReadInt32(), reader.ReadInt32());
+                    stride = new Pair(reader.ReadInt32(), reader.ReadInt32());
+                    padding = new Pair(reader.ReadInt32(), reader.ReadInt32());
+                }
+                else
+                {
+                    size = reader.ReadInt32();
+                    stride = reader.ReadInt32();
+                    padding = reader.ReadInt32();
+                }
+
+                CompactIO.Require(Enum.IsDefined(type) && size.Height > 0 && size.Width > 0 && stride.Height > 0 && stride.Width > 0
+                                  && padding.Height >= 0 && padding.Width >= 0 && padding.Height < size.Height && padding.Width < size.Width
+                                  && input.Height + (2 * padding.Height) >= size.Height && input.Width + (2 * padding.Width) >= size.Width, "Invalid pooling");
                 return new Pooling(new PoolingLayer(input, type, size, stride, padding));
             }
 
@@ -792,14 +868,14 @@ namespace ANN.Net.Compact
                         {
                             float max = float.NegativeInfinity, sum = 0;
                             int count = 0;
-                            for (int ky = 0; ky < layer.Size; ky++)
+                            for (int ky = 0; ky < layer.Size.Height; ky++)
                             {
-                                int iy = (oy * layer.Stride) - layer.Padding + ky;
+                                int iy = (oy * layer.Stride.Height) - layer.Padding.Height + ky;
                                 if (iy < 0 || iy >= input.Height) continue;
 
-                                for (int kx = 0; kx < layer.Size; kx++)
+                                for (int kx = 0; kx < layer.Size.Width; kx++)
                                 {
-                                    int ix = (ox * layer.Stride) - layer.Padding + kx;
+                                    int ix = (ox * layer.Stride.Width) - layer.Padding.Width + kx;
                                     if (ix < 0 || ix >= input.Width) continue;
 
                                     float value = values[input.Index(c, iy, ix)];
@@ -816,6 +892,43 @@ namespace ANN.Net.Compact
 
                 return result;
             }
+        }
+
+        private sealed class Upsampling : IOperation
+        {
+            private readonly UpsamplingLayer layer;
+
+            public Upsampling(UpsamplingLayer layer) => this.layer = layer;
+
+            public int InputSize => layer.InputShape.Size;
+
+            public int OutputSize => layer.OutputShape.Size;
+
+            public void Write(BinaryWriter writer)
+            {
+                writer.Write((byte)10);
+                WriteShape(writer, layer.InputShape);
+                writer.Write(layer.Scale.Height);
+                writer.Write(layer.Scale.Width);
+                writer.Write((int)layer.Mode);
+            }
+
+            public static Upsampling Read(BinaryReader reader)
+            {
+                Shape input = ReadShape(reader);
+                int height = reader.ReadInt32(), width = reader.ReadInt32();
+                var mode = (UpsamplingMode)reader.ReadInt32();
+                CompactIO.Require(height > 0 && width > 0 && height <= 1 << 12 && width <= 1 << 12 && Enum.IsDefined(mode), "Invalid upsampling");
+                return new Upsampling(new UpsamplingLayer(input, new Pair(height, width), mode));
+            }
+
+            public long ParameterCount => 0;
+
+            public long SizeInBytes => 0;
+
+            public int Count => 1;
+
+            public float[] Run(float[] values, bool parallel) => layer.Run(values);
         }
 
         private sealed class GlobalAverage : IOperation

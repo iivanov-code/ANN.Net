@@ -49,7 +49,27 @@ namespace ANN.Net.Convolutional
                         if (dense) throw new ArgumentException("Convolution layers must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new ConvolutionLayer(shape, convolution.Filters, convolution.KernelHeight, convolution.KernelWidth, convolution.Stride,
                                                      convolution.Padding, convolution.ActivationType, settings.OptimizerType, settings.InitializationType, Optimizers,
-                                                     convolution.UseBias);
+                                                     convolution.UseBias, convolution.Dilation, convolution.Groups);
+                        break;
+
+                    case Convolution1DLayerSettings convolution:
+                        if (dense) throw new ArgumentException("Convolution layers must come before dense layers (or follow a reshape layer)", nameof(settings));
+                        RequireOneRow(shape, settings);
+                        layer = new ConvolutionLayer(shape, convolution.Filters, 1, convolution.KernelSize, new Pair(1, convolution.Stride),
+                                                     new Pair(0, convolution.Padding), convolution.ActivationType, settings.OptimizerType, settings.InitializationType,
+                                                     Optimizers, convolution.UseBias, new Pair(1, convolution.Dilation), convolution.Groups);
+                        break;
+
+                    case Pooling1DLayerSettings pooling:
+                        if (dense) throw new ArgumentException("Pooling layers must come before dense layers (or follow a reshape layer)", nameof(settings));
+                        RequireOneRow(shape, settings);
+                        layer = new PoolingLayer(shape, pooling.Type, new Pair(1, pooling.Size), new Pair(1, pooling.Stride == 0 ? pooling.Size : pooling.Stride),
+                                                 new Pair(0, pooling.Padding));
+                        break;
+
+                    case UpsamplingLayerSettings upsampling:
+                        if (dense) throw new ArgumentException("Upsampling layers must come before dense layers (or follow a reshape layer)", nameof(settings));
+                        layer = new UpsamplingLayer(shape, new Pair(upsampling.ScaleHeight, upsampling.ScaleWidth), upsampling.Mode);
                         break;
 
                     case PoolingLayerSettings pooling:
@@ -162,6 +182,11 @@ namespace ANN.Net.Convolutional
             trainer ??= new BatchTrainer<ConvolutionalNetwork>(context => new ConvolutionalNetwork(this, context));
             return trainer.TrainOutputs(inputs.Count, options, (replica, i) => replica.Propagate(inputs[i]), loss,
                                         (replica, _, gradient) => replica.BackpropagateGradient(gradient));
+        }
+
+        private static void RequireOneRow(Shape shape, ConvolutionalNetworkSettings settings)
+        {
+            if (shape.Height != 1) throw new ArgumentException($"1-D layers need an input one row high, not {shape}", nameof(settings));
         }
 
         internal ConvolutionalNetworkSettings Settings { get; }

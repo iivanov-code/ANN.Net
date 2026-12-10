@@ -24,6 +24,7 @@ namespace ANN.Net.Onnx
 
         private const int AttributeFloat = 1;
         private const int AttributeInt = 2;
+        private const int AttributeString = 3;
         private const int AttributeTensor = 4;
         private const int AttributeInts = 7;
 
@@ -119,6 +120,11 @@ namespace ANN.Net.Onnx
                 foreach (long value in values) a.Int64(8, value);
                 a.Int64(20, AttributeInts);
             });
+        }
+
+        public static Action<ProtoWriter> StringAttribute(string name, string value)
+        {
+            return w => w.Message(5, a => a.String(1, name).String(4, value).Int64(20, AttributeString));
         }
 
         public static Action<ProtoWriter> FloatAttribute(string name, float value)
