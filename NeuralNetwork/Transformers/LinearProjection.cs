@@ -36,7 +36,7 @@ namespace ANN.Net.Transformers
             if (optimizers == null) throw new ArgumentNullException(nameof(optimizers));
 
             this.weights = new Quad[inputsCount, outputsCount];
-            this.weightOptimizer = ArrayOptimizer.Create(optimizerType, inputsCount * outputsCount, optimizers);
+            this.weightOptimizer = ArrayOptimizer.Create(optimizerType, inputsCount * outputsCount, optimizers).Quantizable(this.weights, outputsCount);
             this.biases = new Quad[outputsCount];
             this.biasOptimizer = ArrayOptimizer.Create(optimizerType, outputsCount, optimizers);
 

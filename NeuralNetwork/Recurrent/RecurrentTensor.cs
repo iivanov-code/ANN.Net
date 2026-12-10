@@ -17,11 +17,14 @@ namespace ANN.Net.Recurrent
         private readonly Quad[] gradients;
         private readonly ArrayOptimizer optimizer;
 
-        public RecurrentTensor(int length, OptimizerTypes optimizerType, ICollection<LearningRateOptimizer> optimizers)
+        /// <param name="quantizationChannels">For weights that quantization-aware training rounds, the number of columns,
+        /// each with its own int8 scale; 0 for values that stay in full precision</param>
+        public RecurrentTensor(int length, OptimizerTypes optimizerType, ICollection<LearningRateOptimizer> optimizers, int quantizationChannels = 0)
         {
             values = new Quad[length];
             gradients = new Quad[length];
             optimizer = ArrayOptimizer.Create(optimizerType, length, optimizers);
+            if (quantizationChannels > 0) optimizer.Quantizable(values, quantizationChannels);
         }
 
         private RecurrentTensor(RecurrentTensor master, ReplicaContext context)

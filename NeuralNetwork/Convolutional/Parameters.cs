@@ -12,7 +12,11 @@ namespace ANN.Net.Convolutional
     [Serializable]
     internal sealed class Parameters
     {
-        public Parameters(int count, OptimizerTypes optimizerType, ICollection<LearningRateOptimizer> optimizers, Func<Quad> initialValue)
+        /// <param name="quantizationChannels">For weights that quantization-aware training rounds, the number of int8
+        /// scales, each for the elements k with (k / <paramref name="quantizationStride"/>) % channels equal to it; 0
+        /// for values that stay in full precision</param>
+        public Parameters(int count, OptimizerTypes optimizerType, ICollection<LearningRateOptimizer> optimizers, Func<Quad> initialValue,
+                          int quantizationChannels = 0, int quantizationStride = 1)
         {
             Values = new Quad[count];
             for (int i = 0; i < count; i++)
@@ -21,6 +25,7 @@ namespace ANN.Net.Convolutional
             }
 
             Optimizer = ArrayOptimizer.Create(optimizerType, count, optimizers);
+            if (quantizationChannels > 0) Optimizer.Quantizable(Values, quantizationChannels, quantizationStride);
         }
 
         /// <summary>

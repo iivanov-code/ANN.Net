@@ -61,6 +61,30 @@ weights to ONNX (float16 initializers cast to float, int8 initializers with `Deq
 graph computes what the compact network of that precision computes. ONNX Runtime may then also quantize the inputs
 of the matrix products it fuses with `DequantizeLinear`, which changes the outputs by a little more rounding.
 
+### Training with 16-bit and 8-bit weights
+
+Quantization-aware training lets the network learn weights that keep working after rounding. While it is on,
+the network computes with its weight matrices and filters rounded to 16-bit floats, bfloat16 or 8-bit integers,
+and the optimizers keep 32-bit master copies. The gradient at the rounded weights is applied to the master copy
+unchanged (the straight-through estimator), so steps smaller than the rounding still add up, and the weights are
+rounded again after every step. Biases and normalization parameters stay 32-bit.
+
+```csharp
+QuantizationAwareTraining.Enable(network.Optimizers, QuantizationFormat.Int8);   // Half, BFloat16 or Int8
+network.TrainBatch(inputs, targets);                                             // or any other training
+QuantizationAwareTraining.Disable(network.Optimizers);                           // keeps the rounded weights
+
+ICompactNetwork small = NetworkCompactor.Compact(network, new CompactOptions { Precision = WeightPrecision.Int8 });
+```
+
+Int8 uses the compact networks' scheme, one scale per neuron or filter, so the compact network of that precision
+computes what the trained network computes. `Disable(optimizers, keepQuantized: false)` returns to the 32-bit
+master copies instead, and calling `Enable` with another format rounds the same master copies again. It works
+for matrix, convolutional, transformer, encoder-decoder, recurrent and graph neural networks and Word2Vec;
+neuron-graph networks can be converted with `NetworkFactory.ToMatrix` first. Batch training is unchanged and
+still gives the same result on any number of threads. The master copies are not saved with the network: a saved
+network holds the rounded weights it computes with, and training continues from them after `Enable` again.
+
 ### Speed
 
 ```csharp

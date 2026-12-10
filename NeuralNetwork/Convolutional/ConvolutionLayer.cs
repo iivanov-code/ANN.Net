@@ -55,7 +55,8 @@ namespace ANN.Net.Convolutional
 
             int fanIn = ChannelsPerGroup * kernelHeight * kernelWidth;
             int fanOut = filters / groups * kernelHeight * kernelWidth;
-            Weights = new Parameters(filters * fanIn, optimizerType, optimizers, () => TransformerUtils.InitialWeight(initializationType, fanIn, fanOut));
+            Weights = new Parameters(filters * fanIn, optimizerType, optimizers, () => TransformerUtils.InitialWeight(initializationType, fanIn, fanOut),
+                                     quantizationChannels: filters, quantizationStride: fanIn);
             Biases = useBias ? new Parameters(filters, optimizerType, optimizers, () => 0) : null;
         }
 

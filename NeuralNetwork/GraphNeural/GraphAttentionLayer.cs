@@ -40,8 +40,8 @@ namespace ANN.Net.GraphNeural
             this.projection = new LinearProjection(inputs, outputs, optimizerType, initializationType, optimizers);
             this.sourceWeights = new Quad[outputs];
             this.targetWeights = new Quad[outputs];
-            this.sourceOptimizer = ArrayOptimizer.Create(optimizerType, outputs, optimizers);
-            this.targetOptimizer = ArrayOptimizer.Create(optimizerType, outputs, optimizers);
+            this.sourceOptimizer = ArrayOptimizer.Create(optimizerType, outputs, optimizers).Quantizable(this.sourceWeights, 1);
+            this.targetOptimizer = ArrayOptimizer.Create(optimizerType, outputs, optimizers).Quantizable(this.targetWeights, 1);
             for (int i = 0; i < outputs; i++)
             {
                 this.sourceWeights[i] = TransformerUtils.InitialWeight(initializationType, this.headDimension, 1);

@@ -27,7 +27,8 @@ namespace ANN.Net.Convolutional
             activation = new Activation(activationType);
 
             int inputs = inputShape.Size;
-            Weights = new Parameters(inputs * neuronsCount, optimizerType, optimizers, () => TransformerUtils.InitialWeight(initializationType, inputs, neuronsCount));
+            Weights = new Parameters(inputs * neuronsCount, optimizerType, optimizers, () => TransformerUtils.InitialWeight(initializationType, inputs, neuronsCount),
+                                     quantizationChannels: neuronsCount);
             Biases = new Parameters(neuronsCount, optimizerType, optimizers, () => 0);
         }
 

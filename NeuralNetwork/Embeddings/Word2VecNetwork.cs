@@ -60,8 +60,8 @@ namespace ANN.Net.Embeddings
                 this.inputEmbeddings[token] = new Quad[dimension];
                 this.outputEmbeddings[token] = new Quad[dimension];
                 // every embedding row is updated as a whole, so it gets one optimizer
-                this.inputOptimizers[token] = ArrayOptimizer.Create(settings.OptimizerType, dimension, this.Optimizers);
-                this.outputOptimizers[token] = ArrayOptimizer.Create(settings.OptimizerType, dimension, this.Optimizers);
+                this.inputOptimizers[token] = ArrayOptimizer.Create(settings.OptimizerType, dimension, this.Optimizers).Quantizable(this.inputEmbeddings[token], 1);
+                this.outputOptimizers[token] = ArrayOptimizer.Create(settings.OptimizerType, dimension, this.Optimizers).Quantizable(this.outputEmbeddings[token], 1);
 
                 for (int d = 0; d < dimension; d++)
                 {

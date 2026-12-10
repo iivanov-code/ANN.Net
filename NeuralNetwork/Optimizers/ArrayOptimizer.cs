@@ -37,6 +37,20 @@ namespace ANN.Net.Optimizers
         /// </summary>
         private readonly OptimizerTypes rule;
 
+        // quantization-aware training: the tensor the optimizer updates, how its int8 scales are grouped, and the
+        // full-precision values the steps change while the tensor holds them rounded
+        [NonSerialized]
+        private TensorValues quantizable;
+
+        [NonSerialized]
+        private int quantizationChannels, quantizationStride;
+
+        [NonSerialized]
+        private Quad[] master;
+
+        [NonSerialized]
+        private QuantizationFormat quantization;
+
         public ArrayOptimizer(OptimizerTypes type, int length)
         {
             if (length < 0) throw new ArgumentOutOfRangeException(nameof(length), length, "Must not be negative");
@@ -120,6 +134,102 @@ namespace ANN.Net.Optimizers
 
         public OptimizerTypes Type { get; }
 
+        /// <summary>
+        /// Marks the optimizer's tensor as weights that quantization-aware training rounds: element k has the int8 scale
+        /// of channel (k / <paramref name="stride"/>) % <paramref name="channels"/>, as in compact networks
+        /// </summary>
+        public ArrayOptimizer Quantizable(Quad[] values, int channels, int stride = 1) => Quantizable(() => values, channels, stride);
+
+        public ArrayOptimizer Quantizable(Quad[,] values, int channels, int stride = 1) =>
+            Quantizable(() => MemoryMarshal.CreateSpan(ref System.Runtime.CompilerServices.Unsafe.As<byte, Quad>(ref MemoryMarshal.GetArrayDataReference(values)), values.Length), channels, stride);
+
+        private ArrayOptimizer Quantizable(TensorValues values, int channels, int stride)
+        {
+            if (channels < 1) throw new ArgumentOutOfRangeException(nameof(channels), channels, "Must be at least 1");
+            if (stride < 1) throw new ArgumentOutOfRangeException(nameof(stride), stride, "Must be at least 1");
+
+            quantizable = values;
+            quantizationChannels = channels;
+            quantizationStride = stride;
+            return this;
+        }
+
+        public bool CanQuantize => quantizable != null;
+
+        /// <summary>
+        /// The tensor quantization-aware training rounds, with its int8 grouping
+        /// </summary>
+        internal Span<Quad> QuantizedValues => quantizable().Slice(0, Length);
+
+        internal int QuantizationChannels => quantizationChannels;
+
+        internal int QuantizationStride => quantizationStride;
+
+        /// <summary>
+        /// The format the tensor's values are rounded to, or <see cref="QuantizationFormat.None"/>
+        /// </summary>
+        public QuantizationFormat Quantization => quantization;
+
+        /// <summary>
+        /// From now on the tensor holds its values rounded to <paramref name="format"/>, which the network computes
+        /// with, and the steps change a full-precision copy kept here: the gradients at the rounded values pass straight
+        /// through to it (the straight-through estimator)
+        /// </summary>
+        public void Quantize(QuantizationFormat format)
+        {
+            if (!CanQuantize) throw new InvalidOperationException("The values of this optimizer are not quantized");
+            if (collected != null) throw new InvalidOperationException("Training replicas do not quantize");
+            if (format == QuantizationFormat.None)
+            {
+                StopQuantizing(keepQuantized: false);
+                return;
+            }
+
+            if (!Enum.IsDefined(format)) throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown format");
+
+            master ??= quantizable().Slice(0, Length).ToArray();
+            quantization = format;
+            Round();
+        }
+
+        /// <summary>
+        /// Ends quantization-aware training: the tensor keeps the rounded values it computes with, or takes back the
+        /// full-precision ones
+        /// </summary>
+        public void StopQuantizing(bool keepQuantized)
+        {
+            if (master != null && !keepQuantized) master.CopyTo(quantizable());
+            master = null;
+            quantization = QuantizationFormat.None;
+        }
+
+        /// <summary>
+        /// The tensor's values rounded from the full-precision copy
+        /// </summary>
+        private void Round()
+        {
+            Span<Quad> values = quantizable().Slice(0, Length);
+            switch (quantization)
+            {
+                case QuantizationFormat.Half:
+                    for (int i = 0; i < master.Length; i++) values[i] = (float)(Half)(float)master[i];
+                    break;
+                case QuantizationFormat.BFloat16:
+                    for (int i = 0; i < master.Length; i++) values[i] = Utils.LowPrecision.ToBFloat16(master[i]);
+                    break;
+                case QuantizationFormat.Int8:
+                    float[] floats = MemoryMarshal.Cast<Quad, float>(master.AsSpan()).ToArray();
+                    float[] scales = Compact.WeightMatrix.Int8Scales(floats, quantizationChannels, quantizationStride);
+                    for (int i = 0; i < floats.Length; i++)
+                    {
+                        float scale = scales[(i / quantizationStride) % quantizationChannels];
+                        values[i] = Compact.WeightMatrix.Quantize(floats[i], scale) * scale;
+                    }
+
+                    break;
+            }
+        }
+
         public int Length { get; }
 
         /// <summary>
@@ -164,6 +274,9 @@ namespace ANN.Net.Optimizers
                 received = true;
                 return;
             }
+
+            // in quantization-aware training the steps change the full-precision values; Advance rounds them again
+            if (master != null) values = master.AsSpan(start, values.Length);
 
             // decoupled weight decay: the values shrink first, then the rule updates them as without decay
             if (WeightDecay != 0) Utils.VectorMath.Scale(DecayFactor, values, values);
@@ -369,6 +482,7 @@ namespace ANN.Net.Optimizers
 
             t++;
             Prepare();
+            if (master != null) Round();
         }
 
         /// <summary>

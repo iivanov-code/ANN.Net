@@ -29,7 +29,7 @@ namespace ANN.Net.Recurrent
             HiddenSize = hiddenSize;
             Columns = gatesCount * hiddenSize;
             HasCell = hasCell;
-            Weights = new RecurrentTensor((inputSize + hiddenSize) * Columns, optimizerType, optimizers);
+            Weights = new RecurrentTensor((inputSize + hiddenSize) * Columns, optimizerType, optimizers, quantizationChannels: Columns);
             Biases = new RecurrentTensor(Columns, optimizerType, optimizers);
         }
 

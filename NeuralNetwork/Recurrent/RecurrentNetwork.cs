@@ -55,7 +55,7 @@ namespace ANN.Net.Recurrent
                 layers[l].Initialize(settings.InitializationType);
             }
 
-            outputWeights = new RecurrentTensor(Width * settings.OutputDimension, settings.OptimizerType, Optimizers);
+            outputWeights = new RecurrentTensor(Width * settings.OutputDimension, settings.OptimizerType, Optimizers, quantizationChannels: settings.OutputDimension);
             outputBiases = new RecurrentTensor(settings.OutputDimension, settings.OptimizerType, Optimizers);
             Span<float> weights = outputWeights.Weights;
             for (int i = 0; i < weights.Length; i++)

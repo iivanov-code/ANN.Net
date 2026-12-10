@@ -31,7 +31,8 @@ namespace ANN.Net.Matrix
             function = NetworkUtils.GetActivation(activation);
             Weights = new Quad[checked(inputs * outputs)];
             Bias = bias ? new Quad[outputs] : null;
-            WeightOptimizer = ArrayOptimizer.Create(weightOptimizer, Weights.Length, optimizers);
+            // the weight from input i to neuron j is at i * outputs + j, so every neuron has its own int8 scale
+            WeightOptimizer = ArrayOptimizer.Create(weightOptimizer, Weights.Length, optimizers).Quantizable(Weights, outputs);
             BiasOptimizer = bias ? ArrayOptimizer.Create(biasOptimizer, outputs, optimizers) : null;
         }
 
