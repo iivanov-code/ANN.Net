@@ -48,6 +48,25 @@ namespace ANN.Net.Tokenizers
 
         public int VocabularySize => this.vocabulary.Count;
 
+        internal BpeTokenizerSettings Settings => this.settings;
+
+        /// <summary>
+        /// Learns saved merges again, in their order
+        /// </summary>
+        internal void RestoreMerges(IEnumerable<(int Left, int Right)> learned)
+        {
+            this.encodeCache = null;
+            foreach ((int left, int right) in learned)
+            {
+                int mergedId = this.vocabulary.Count;
+                if (mergedId >= this.settings.VocabularySize) throw new System.IO.InvalidDataException("The tokenizer holds more merges than its vocabulary size allows");
+                if (left < 0 || left >= mergedId || right < 0 || right >= mergedId) throw new System.IO.InvalidDataException($"Merge ({left}, {right}) joins unknown tokens");
+                if (!this.merges.TryAdd((left, right), mergedId)) throw new System.IO.InvalidDataException($"Merge ({left}, {right}) appears twice");
+
+                this.vocabulary.Add(this.vocabulary[left].Concat(this.vocabulary[right]).ToArray());
+            }
+        }
+
         public IReadOnlyDictionary<string, int> SpecialTokens => this.specialTokens;
 
         /// <summary>

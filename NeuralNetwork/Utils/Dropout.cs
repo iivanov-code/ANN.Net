@@ -41,6 +41,7 @@ namespace ANN.Net.Utils
             scale = master.scale;
             stream = (ulong)context.Index + 1;
             counter = new Counter();
+            context.Dropouts.Add(master);
 
             int index = context.LayerState.Count;
             context.LayerState.Add(counter);
@@ -76,7 +77,22 @@ namespace ANN.Net.Utils
         /// </summary>
         public float Rate { get; }
 
-        public ulong Seed { get; }
+        public ulong Seed { get; private set; }
+
+        /// <summary>
+        /// Training propagations so far, which pick the next mask
+        /// </summary>
+        public ulong Position => counter.Position;
+
+        /// <summary>
+        /// Continues from a saved seed and position, so the masks go on as they would have
+        /// </summary>
+        public void Restore(ulong seed, ulong position)
+        {
+            Seed = seed;
+            counter.Position = position;
+            counter.BatchStart = position;
+        }
 
         /// <summary>
         /// The values with the dropped ones set to 0 and the others scaled; the same array outside training

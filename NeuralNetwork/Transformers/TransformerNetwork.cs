@@ -105,6 +105,16 @@ namespace ANN.Net.Transformers
         internal TransformerSettings Settings => this.settings;
 
         /// <summary>
+        /// Every trainable tensor and dropout, in a fixed order; see <see cref="ReplicaContext.ForEnumeration"/>
+        /// </summary>
+        internal ReplicaContext EnumerateTensors()
+        {
+            ReplicaContext context = ReplicaContext.ForEnumeration();
+            _ = new TransformerNetwork(this, context);
+            return context;
+        }
+
+        /// <summary>
         /// Training mode (the default): dropout drops values. Set to false for inference
         /// </summary>
         public bool Training

@@ -102,6 +102,18 @@ namespace ANN.Net.Recurrent
 
         internal IReadOnlyList<RecurrentTensor> Tensors => tensors;
 
+        internal RecurrentNetworkSettings Settings => settings;
+
+        /// <summary>
+        /// Every trainable tensor, in a fixed order; see <see cref="ReplicaContext.ForEnumeration"/>
+        /// </summary>
+        internal ReplicaContext EnumerateTensors()
+        {
+            ReplicaContext context = ReplicaContext.ForEnumeration();
+            _ = new RecurrentNetwork(this, context);
+            return context;
+        }
+
         public Quad[][] Propagate(Quad[][] sequence)
         {
             ArgumentNullException.ThrowIfNull(sequence);

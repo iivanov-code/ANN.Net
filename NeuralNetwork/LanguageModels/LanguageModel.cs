@@ -21,7 +21,7 @@ namespace ANN.Net.LanguageModels
         private readonly int stride;
 
         [NonSerialized]
-        private Random random;
+        private ReplayableRandom random;
 
         public LanguageModel(LanguageModelSettings settings, ITokenizer tokenizer, ISequenceNetwork network, IEmbeddingNetwork embeddings)
         {
@@ -48,7 +48,11 @@ namespace ANN.Net.LanguageModels
 
         public int ContextLength => this.settings.ContextLength;
 
-        private Random Random => this.random ?? (this.random = CreateRandom(this.settings.Seed));
+        internal LanguageModelSettings Settings => this.settings;
+
+        internal void RestoreRandom(ReplayableRandom restored) => this.random = restored;
+
+        internal ReplayableRandom Random => this.random ?? (this.random = CreateRandom(this.settings.Seed));
 
         public Quad Train(IEnumerable<int[]> sequences)
         {
@@ -272,10 +276,7 @@ namespace ANN.Net.LanguageModels
             return token;
         }
 
-        private static Random CreateRandom(int? seed)
-        {
-            return seed.HasValue ? new Random(seed.Value) : new Random(NetworkUtils.Rand.Next());
-        }
+        private static ReplayableRandom CreateRandom(int? seed) => ReplayableRandom.Create(seed);
 
         private static void Validate(LanguageModelSettings settings, ITokenizer tokenizer, ISequenceNetwork network, IEmbeddingNetwork embeddings)
         {

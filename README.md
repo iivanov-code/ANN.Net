@@ -113,7 +113,8 @@ ICompactNetwork loaded = CompactNetworkSerializer.Load("model.annc");
 The binary file holds the weights as they are stored (32-bit, 16-bit or 8-bit, dense or sparse), so it is about
 `SizeInBytes` long — 11.7 MB for an int8 ResNet-18 — and the loaded network computes bit for bit what the saved one
 computes. Loading checks that every operation fits the one before it and throws `InvalidDataException` for a damaged
-file. A compact network cannot be trained; save the network itself with `NetworkSerializer` for that, or export it
+file. A compact network cannot be trained; save the network itself with `NetworkSerializer` (or `ModelSerializer` for
+transformers, recurrent networks and language models) for that, or export it
 to ONNX for other tools.
 
 Neuron graphs become a few weight matrices evaluated level by level (the same plan the ONNX export uses), and
@@ -690,6 +691,30 @@ RMSprop, Momentum and Nesterov, and nothing for plain gradient descent. The test
 check that the loaded network and the original stay identical through further training, while a copy saved without
 the state drifts apart.
 
+### Transformers, recurrent networks, embeddings and language models
+
+`ModelSerializer` saves the networks that work on sequences so that they load ready to train on, where a compact copy
+only computes outputs: transformers (also mixture-of-experts transformers), recurrent networks, word2vec embeddings,
+BPE tokenizers, and language models with their tokenizer, network and embeddings in one file:
+
+```csharp
+ModelSerializer.Save(languageModel, "model.annm", new SaveOptions { OptimizerState = true });
+ILanguageModel model = ModelSerializer.LoadLanguageModel("model.annm");
+
+ModelSerializer.Save(transformer, stream);               // LoadSequence: transformers and recurrent networks
+ModelSerializer.Save(word2Vec, stream);                  // LoadEmbeddings
+ModelSerializer.Save(tokenizer, stream);                 // LoadTokenizer
+```
+
+A file is a short JSON header with the settings, followed by every weight array in binary form with its learning rate
+and weight decay, so it is about four bytes per parameter (twelve with the state of Adam). The header also records how
+far the dropout masks and the random numbers of word2vec and of the language model (shuffling and sampling) have got,
+so with `OptimizerState` a loaded model trains on bit for bit as the saved one would have, including the windows,
+negative samples and dropped values it draws; the tests check this for every kind of model. Two things start afresh:
+the dropout masks of the copies `TrainBatch` trains on, so batch training with dropout continues with other (equally
+random) masks, and the expert usage counts of a mixture-of-experts transformer. Transformers with
+`FeedForwardType.NeuronGraph` cannot be saved this way, and a language model needs the BPE tokenizer of the library.
+
 The JSON is read and written by code generated at compile time (System.Text.Json source generation), without
 reflection, so saving and loading also work in trimmed and native ahead-of-time compiled applications
 (`PublishAot`). Training, compact networks (`CompactNetworkSerializer`, a binary format) and ONNX export work there
@@ -874,8 +899,8 @@ On 4 cores, with 64 inputs, 128 hidden units, 10 soft-max outputs and sequences 
 | `LSTM` | 100,106 | 1.83 ms | 3.94 ms | 67.0 ms (2.09 ms) |
 
 `LSTM`, `LSTMPeepHole` and `GRU` layers cannot be put into `BuildFFN`; it throws and points to `BuildRecurrent`.
-Recurrent networks cannot be saved, compacted, exported to ONNX or put into nested networks yet, and a network must
-not be used by several threads at once (`TrainBatch` uses its own copies).
+Recurrent networks save and load with `ModelSerializer` (see [Saving and loading](#saving-and-loading)); they cannot
+be compacted, exported to ONNX or put into nested networks yet, and a network must not be used by several threads at once (`TrainBatch` uses its own copies).
 
 ## Neuron network
 

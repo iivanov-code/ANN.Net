@@ -30,7 +30,7 @@ namespace ANN.Net.Embeddings
         private readonly Quad[] sampleTargets;
 
         [NonSerialized]
-        private Random random;
+        private ReplayableRandom random;
 
         private int[] lastInputTokens;
         private int[] lastOutputTokens;
@@ -87,7 +87,17 @@ namespace ANN.Net.Embeddings
 
         public ICollection<LearningRateOptimizer> Optimizers { get; }
 
-        private Random Random => this.random ?? (this.random = CreateRandom(this.settings.Seed));
+        internal Word2VecSettings Settings => this.settings;
+
+        /// <summary>
+        /// Every row of the input and then of the output embeddings, with its optimizer
+        /// </summary>
+        internal IEnumerable<(Quad[] Values, ArrayOptimizer Optimizer)> Rows =>
+            this.inputEmbeddings.Zip(this.inputOptimizers).Concat(this.outputEmbeddings.Zip(this.outputOptimizers));
+
+        internal void RestoreRandom(ReplayableRandom restored) => this.random = restored;
+
+        internal ReplayableRandom Random => this.random ?? (this.random = CreateRandom(this.settings.Seed));
 
         public Quad[] Propagate(int[] inputTokens, int[] outputTokens)
         {
@@ -384,10 +394,7 @@ namespace ANN.Net.Embeddings
                 throw new ArgumentOutOfRangeException(parameterName, $"Token {token} is outside the vocabulary of size {this.VocabularySize}");
         }
 
-        private static Random CreateRandom(int? seed)
-        {
-            return seed.HasValue ? new Random(seed.Value) : new Random(NetworkUtils.Rand.Next());
-        }
+        private static ReplayableRandom CreateRandom(int? seed) => ReplayableRandom.Create(seed);
 
         private static Quad Sigmoid(double logit)
         {

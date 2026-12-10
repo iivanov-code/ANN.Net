@@ -22,10 +22,30 @@ namespace ANN.Net.Optimizers
     {
         private readonly List<(ArrayOptimizer Master, ArrayOptimizer Collector, TensorValues Values)> links = new List<(ArrayOptimizer, ArrayOptimizer, TensorValues)>();
 
+        private readonly bool enumerating;
+
         public ReplicaContext(int index = 0)
         {
             Index = index;
         }
+
+        private ReplicaContext(bool enumerating)
+        {
+            this.enumerating = enumerating;
+        }
+
+        /// <summary>
+        /// A context in which building a replica only lists the tensors of the network, in the order a replica links
+        /// them: <see cref="Link(ArrayOptimizer, Quad[])"/> keeps the master's optimizer instead of making a collector, so
+        /// the "replica" is the network itself. Saving uses it to reach every trainable tensor, and loading to put
+        /// them back into a network built from the same settings
+        /// </summary>
+        public static ReplicaContext ForEnumeration() => new ReplicaContext(enumerating: true);
+
+        /// <summary>
+        /// The dropouts of the network, in the order the replica was built
+        /// </summary>
+        public List<Utils.Dropout> Dropouts { get; } = new List<Utils.Dropout>();
 
         /// <summary>
         /// Position of the replica among the replicas of its network; replica i always trains chunk i of a batch
@@ -52,6 +72,12 @@ namespace ANN.Net.Optimizers
 
         private ArrayOptimizer Link(ArrayOptimizer master, TensorValues values)
         {
+            if (enumerating)
+            {
+                links.Add((master, master, values));
+                return master;
+            }
+
             ArrayOptimizer collector = ArrayOptimizer.Collector(master);
             links.Add((master, collector, values));
             return collector;

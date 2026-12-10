@@ -14,6 +14,7 @@ namespace ANN.Net.Serialization
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
         UseStringEnumConverter = true)]
     [JsonSerializable(typeof(NetworkDocument))]
+    [JsonSerializable(typeof(ModelDocument))]
     internal sealed partial class NetworkJsonContext : JsonSerializerContext
     {
     }

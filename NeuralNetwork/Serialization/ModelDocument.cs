@@ -1,0 +1,63 @@
+﻿using System.Collections.Generic;
+using ANN.Net.Abstractions.Settings;
+
+namespace ANN.Net.Serialization
+{
+    /// <summary>
+    /// The header of a trainable model file: what to build and the state besides the tensors, whose values follow the
+    /// header in binary form
+    /// </summary>
+    internal sealed class ModelDocument
+    {
+        public string Kind { get; set; }
+
+        public TransformerSettings Transformer { get; set; }
+
+        public RecurrentNetworkSettings Recurrent { get; set; }
+
+        public Word2VecSettings Word2Vec { get; set; }
+
+        public BpeTokenizerSettings Tokenizer { get; set; }
+
+        public LanguageModelSettings LanguageModel { get; set; }
+
+        /// <summary>
+        /// The merges a tokenizer learned, in order, as pairs of token ids
+        /// </summary>
+        public List<int[]> Merges { get; set; }
+
+        public bool? Training { get; set; }
+
+        public List<DropoutPositionDocument> Dropouts { get; set; }
+
+        public RandomDocument Random { get; set; }
+
+        /// <summary>
+        /// Tensors of this model (not of its parts) in the binary block
+        /// </summary>
+        public int Tensors { get; set; }
+
+        /// <summary>
+        /// The parts of a language model
+        /// </summary>
+        public ModelDocument TokenizerModel { get; set; }
+
+        public ModelDocument Network { get; set; }
+
+        public ModelDocument Embeddings { get; set; }
+    }
+
+    internal sealed class DropoutPositionDocument
+    {
+        public ulong Seed { get; set; }
+
+        public ulong Position { get; set; }
+    }
+
+    internal sealed class RandomDocument
+    {
+        public int Seed { get; set; }
+
+        public long Draws { get; set; }
+    }
+}
