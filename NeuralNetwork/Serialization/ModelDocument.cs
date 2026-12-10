@@ -15,6 +15,8 @@ namespace ANN.Net.Serialization
 
         public EncoderDecoderSettings EncoderDecoder { get; set; }
 
+        public GraphNeuralNetworkSettings GraphNeuralNetwork { get; set; }
+
         public RecurrentNetworkSettings Recurrent { get; set; }
 
         public Word2VecSettings Word2Vec { get; set; }

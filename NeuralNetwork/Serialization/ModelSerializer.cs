@@ -19,7 +19,7 @@ using ANN.Net.Utils;
 namespace ANN.Net
 {
     /// <summary>
-    /// Saves transformers, encoder-decoder transformers, recurrent networks, word2vec embeddings, tokenizers and language models so that they load
+    /// Saves transformers, encoder-decoder transformers, graph neural networks, recurrent networks, word2vec embeddings, tokenizers and language models so that they load
     /// ready to train on, unlike the compact copies of <see cref="CompactNetworkSerializer"/>, which only compute
     /// outputs. A file is a JSON header with the settings and the positions of the dropout masks and random numbers,
     /// followed by every trainable array in binary form with its learning rate, weight decay and, with
@@ -34,6 +34,7 @@ namespace ANN.Net
 
         private const string TransformerKind = "Transformer";
         private const string EncoderDecoderKind = "EncoderDecoder";
+        private const string GraphNeuralNetworkKind = "GraphNeuralNetwork";
         private const string RecurrentKind = "Recurrent";
         private const string Word2VecKind = "Word2Vec";
         private const string TokenizerKind = "Tokenizer";
@@ -46,6 +47,10 @@ namespace ANN.Net
         public static void Save(IEncoderDecoderNetwork network, string filePath, SaveOptions options = null) => SaveFile(network, filePath, options);
 
         public static void Save(IEncoderDecoderNetwork network, Stream stream, SaveOptions options = null) => SaveModel(network, stream, options);
+
+        public static void Save(IGraphNeuralNetwork network, string filePath, SaveOptions options = null) => SaveFile(network, filePath, options);
+
+        public static void Save(IGraphNeuralNetwork network, Stream stream, SaveOptions options = null) => SaveModel(network, stream, options);
 
         public static void Save(IEmbeddingNetwork embeddings, string filePath, SaveOptions options = null) => SaveFile(embeddings, filePath, options);
 
@@ -69,6 +74,10 @@ namespace ANN.Net
         public static IEncoderDecoderNetwork LoadEncoderDecoder(string filePath) => LoadFile<IEncoderDecoderNetwork>(filePath);
 
         public static IEncoderDecoderNetwork LoadEncoderDecoder(Stream stream) => LoadModel<IEncoderDecoderNetwork>(stream);
+
+        public static IGraphNeuralNetwork LoadGraphNeuralNetwork(string filePath) => LoadFile<IGraphNeuralNetwork>(filePath);
+
+        public static IGraphNeuralNetwork LoadGraphNeuralNetwork(Stream stream) => LoadModel<IGraphNeuralNetwork>(stream);
 
         public static IEmbeddingNetwork LoadEmbeddings(string filePath) => LoadFile<IEmbeddingNetwork>(filePath);
 
@@ -193,6 +202,13 @@ namespace ANN.Net
                         document.Training = encoderDecoder.Training;
                     });
 
+                case GraphNeural.GraphNeuralNetwork graphNetwork:
+                    return Network(GraphNeuralNetworkKind, graphNetwork.EnumerateTensors(), tensors, document =>
+                    {
+                        document.GraphNeuralNetwork = graphNetwork.Settings;
+                        document.Training = graphNetwork.Training;
+                    });
+
                 case RecurrentNetwork recurrent:
                     return Network(RecurrentKind, recurrent.EnumerateTensors(), tensors, document => document.Recurrent = recurrent.Settings);
 
@@ -278,6 +294,12 @@ namespace ANN.Net
                         Restore(document, encoderDecoder.EnumerateTensors(), tensors);
                         encoderDecoder.Training = document.Training ?? true;
                         return encoderDecoder;
+
+                    case GraphNeuralNetworkKind:
+                        var graphNetwork = new GraphNeural.GraphNeuralNetwork(Required(document.GraphNeuralNetwork, "graph neural network settings"));
+                        Restore(document, graphNetwork.EnumerateTensors(), tensors);
+                        graphNetwork.Training = document.Training ?? true;
+                        return graphNetwork;
 
                     case RecurrentKind:
                         var recurrent = new RecurrentNetwork(Required(document.Recurrent, "recurrent settings"));

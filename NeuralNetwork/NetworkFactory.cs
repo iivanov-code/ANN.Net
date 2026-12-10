@@ -281,6 +281,15 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Graph neural network of graph convolution, GraphSAGE or graph attention layers that predicts every node or,
+        /// with a readout, the whole graph
+        /// </summary>
+        public static IGraphNeuralNetwork BuildGraphNeuralNetwork(GraphNeuralNetworkSettings settings)
+        {
+            return new GraphNeural.GraphNeuralNetwork(settings);
+        }
+
+        /// <summary>
         /// Stack of LSTM, LSTM with peepholes, GRU or plain recurrent layers with a linear (or soft-max) output at every
         /// step, trained with backpropagation through time
         /// </summary>

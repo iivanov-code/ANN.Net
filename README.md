@@ -897,6 +897,45 @@ default) and generate the same tokens as without it; the tests check that for tr
 recurrent networks, also past the context length, where the model propagates the last `ContextLength` tokens again
 for every token because the window moves.
 
+## Graph neural networks
+
+`NetworkFactory.BuildGraphNeuralNetwork` builds a message-passing network for data that is a graph: molecules,
+citation and social networks, meshes, road maps. Every layer gives each node new features from itself and its
+neighbours, so after k layers a node knows about the nodes up to k edges away. (These are not the neuron graphs of
+`BuildGraph`, whose topology is the network itself.)
+
+- `GraphLayerType.Convolution`: graph convolution (Kipf and Welling), the node and its neighbours weighted by
+  1 / sqrt(dᵢ dⱼ) with self-loops, then a linear layer.
+- `GraphLayerType.Sage`: GraphSAGE, a linear layer over the node joined with the mean of its neighbours.
+- `GraphLayerType.Attention`: graph attention (GAT) with `HeadsCount` heads that learn how much each neighbour counts.
+
+Each layer is followed by the activation and dropout; a linear layer (with soft-max) then predicts every node, or with
+a `Readout` of `Mean`, `Sum` or `Max` pools the nodes and predicts the whole graph.
+
+```csharp
+IGraphNeuralNetwork network = NetworkFactory.BuildGraphNeuralNetwork(new GraphNeuralNetworkSettings
+{
+    InputDimension = 16, HiddenDimension = 32, LayersCount = 2, OutputDimension = 7,
+    LayerType = GraphLayerType.Attention, HeadsCount = 4,
+    Readout = GraphReadout.Nodes,                // or Mean / Sum / Max for one output per graph
+    OutputApplySoftMax = true, OptimizerType = OptimizerTypes.Adam, Dropout = 0.5f
+});
+
+var graph = new GraphData(nodeFeatures, edges);  // edges: (from, to) pairs, both ways unless directed: true
+network.Propagate(graph);
+network.Backpropagate(targets);                  // a target per node, null for nodes without a label
+network.TrainBatch(graphs, graphTargets);        // many graphs on all processors, e.g. molecules
+ModelSerializer.Save(network, "gnn.annm", new SaveOptions { OptimizerState = true });
+```
+
+Repeated edges count once and edges from a node to itself are ignored. Nodes whose target is null add neither error nor
+gradient, which is how node classification learns from a few labelled nodes of one large graph. The tests check every
+layer and every readout against finite differences (also the attention vectors), the coefficients of the graph
+convolution, that renumbering the nodes renumbers the outputs and leaves a graph's output unchanged, that a node sees
+exactly the nodes up to `LayersCount` edges away, batch training and saving. In a graph of two communities whose
+node features only hint at the community, each layer type labels at least 90 % of the unlabelled nodes right from one
+labelled node in eight, more than the same network without the edges, and every layer type tells rings from stars.
+
 ## Recurrent networks (LSTM and GRU)
 
 `NetworkFactory.BuildRecurrent` builds a stack of recurrent layers with a linear output, or a soft-max, at every
