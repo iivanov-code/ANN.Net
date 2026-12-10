@@ -19,7 +19,7 @@ namespace ANN.Net.Recurrent
     /// network every level has a forward and a backward layer, and h(t) is their two hidden vectors of step t, one
     /// after the other
     /// </summary>
-    internal sealed class RecurrentNetwork : IRecurrentNetwork
+    internal sealed class RecurrentNetwork : IRecurrentNetwork, IIncrementalDecoder
     {
         private const double LogEpsilon = 1e-7;
 
@@ -217,14 +217,40 @@ namespace ANN.Net.Recurrent
             if (input.Length != settings.InputDimension)
                 throw new ArgumentException($"Expected {settings.InputDimension} inputs but found {input.Length}", nameof(input));
 
-            state ??= layers.Select(x => new float[x.StateSize]).ToArray();
+            state ??= NewState();
+            return Step(input, state);
+        }
+
+        /// <summary>
+        /// True when the network reads forward; see <see cref="IIncrementalDecoder"/>
+        /// </summary>
+        public bool CanDecodeIncrementally => !backward;
+
+        /// <summary>
+        /// Decodes one position at a time with a state of its own, which <see cref="Step(Quad[])"/> does not share
+        /// </summary>
+        public IDecodingSession BeginDecoding()
+        {
+            if (backward) throw new InvalidOperationException("A network that reads sequences backwards cannot decode one position at a time");
+
+            float[][] states = NewState();
+            return new Transformers.DecodingSession(MaxSequenceLength, settings.InputDimension, (input, _) => Step(input, states));
+        }
+
+        private float[][] NewState() => layers.Select(x => new float[x.StateSize]).ToArray();
+
+        /// <summary>
+        /// One step from <paramref name="states"/>, which it replaces with the next ones
+        /// </summary>
+        private Quad[] Step(Quad[] input, float[][] states)
+        {
             ReadOnlySpan<float> x = input.Select(v => (float)v).ToArray();
             for (int l = 0; l < layers.Length; l++)
             {
                 RecurrentLayer layer = layers[l];
                 var next = new float[layer.StateSize];
-                layer.Step(x, state[l], next, new float[layer.ScratchSize]);
-                state[l] = next;
+                layer.Step(x, states[l], next, new float[layer.ScratchSize]);
+                states[l] = next;
                 x = next.AsSpan(0, layer.HiddenSize);
             }
 

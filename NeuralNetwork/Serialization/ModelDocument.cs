@@ -13,6 +13,8 @@ namespace ANN.Net.Serialization
 
         public TransformerSettings Transformer { get; set; }
 
+        public EncoderDecoderSettings EncoderDecoder { get; set; }
+
         public RecurrentNetworkSettings Recurrent { get; set; }
 
         public Word2VecSettings Word2Vec { get; set; }

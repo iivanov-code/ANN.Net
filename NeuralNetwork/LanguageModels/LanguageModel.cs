@@ -136,10 +136,29 @@ namespace ANN.Net.LanguageModels
 
             List<int> sequence = this.StartSequence(prompt);
             List<int> generated = new List<int>(settings.MaxNewTokens);
+            IDecodingSession session = settings.UseCache && this.Network is IIncrementalDecoder { CanDecodeIncrementally: true } decoder
+                ? decoder.BeginDecoding()
+                : null;
+            Quad[] last = null;
 
             for (int i = 0; i < settings.MaxNewTokens; i++)
             {
-                Quad[] distribution = this.PredictNext(sequence);
+                Quad[] distribution;
+                if (session != null && sequence.Count <= this.ContextLength)
+                {
+                    // the context still starts at the first token, so the cached positions stay valid
+                    while (session.Length < sequence.Count)
+                    {
+                        last = session.Next(this.Encode(sequence, session.Length, 1)[0]);
+                    }
+
+                    distribution = last;
+                }
+                else
+                {
+                    distribution = this.PredictNext(sequence);
+                }
+
                 int next = TokenSampler.Sample(distribution, settings.Temperature, settings.TopK, this.Random);
 
                 if (settings.StopAtEndToken && this.endToken.HasValue && next == this.endToken.Value)

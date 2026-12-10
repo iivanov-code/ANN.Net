@@ -273,6 +273,14 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Encoder-decoder (sequence to sequence) transformer whose decoder blocks attend to the encoded source
+        /// </summary>
+        public static IEncoderDecoderNetwork BuildEncoderDecoder(EncoderDecoderSettings settings)
+        {
+            return new EncoderDecoderNetwork(settings);
+        }
+
+        /// <summary>
         /// Stack of LSTM, LSTM with peepholes, GRU or plain recurrent layers with a linear (or soft-max) output at every
         /// step, trained with backpropagation through time
         /// </summary>

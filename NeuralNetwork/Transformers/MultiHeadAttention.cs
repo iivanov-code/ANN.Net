@@ -7,9 +7,9 @@ using ANN.Net.Optimizers;
 namespace ANN.Net.Transformers
 {
     /// <summary>
-    /// Scaled dot-product self attention with several heads.
-    /// Queries, keys and values are produced by three <see cref="LinearProjection"/>s,
-    /// the concatenated heads are mixed by a fourth one
+    /// Scaled dot-product attention with several heads, over the same sequence (self-attention) or over a second one,
+    /// such as the output of an encoder (cross-attention). Queries, keys and values are produced by three
+    /// <see cref="LinearProjection"/>s, the concatenated heads are mixed by a fourth one
     /// </summary>
     [Serializable]
     internal class MultiHeadAttention
@@ -86,14 +86,30 @@ namespace ANN.Net.Transformers
         /// </summary>
         public Quad[][][] AttentionWeights => this.lastAttentionWeights;
 
+        /// <summary>
+        /// Self-attention: queries, keys and values all come from <paramref name="inputs"/>
+        /// </summary>
         public Quad[][] Propagate(Quad[][] inputs)
         {
             if (inputs == null) throw new ArgumentNullException(nameof(inputs));
 
-            int length = inputs.Length;
-            Quad[][] queries = this.queryProjection.Propagate(inputs);
-            Quad[][] keys = this.keyProjection.Propagate(inputs);
-            Quad[][] values = this.valueProjection.Propagate(inputs);
+            return this.Propagate(inputs, inputs);
+        }
+
+        /// <summary>
+        /// Cross-attention: the queries come from <paramref name="queryInputs"/>, the keys and values from
+        /// <paramref name="memory"/>. With the same array for both it is self-attention
+        /// </summary>
+        public Quad[][] Propagate(Quad[][] queryInputs, Quad[][] memory)
+        {
+            if (queryInputs == null) throw new ArgumentNullException(nameof(queryInputs));
+            if (memory == null) throw new ArgumentNullException(nameof(memory));
+
+            int length = queryInputs.Length;
+            int memoryLength = memory.Length;
+            Quad[][] queries = this.queryProjection.Propagate(queryInputs);
+            Quad[][] keys = this.keyProjection.Propagate(memory);
+            Quad[][] values = this.valueProjection.Propagate(memory);
 
             Quad[][] concatenated = TransformerUtils.CreateSequence(length, this.ModelDimension);
             Quad[][][] attentionWeights = new Quad[this.headsCount][][];
@@ -105,8 +121,8 @@ namespace ANN.Net.Transformers
 
                 for (int i = 0; i < length; i++)
                 {
-                    Quad[] scores = new Quad[length];
-                    for (int j = 0; j < length; j++)
+                    Quad[] scores = new Quad[memoryLength];
+                    for (int j = 0; j < memoryLength; j++)
                     {
                         if (this.IsMasked(i, j))
                         {
@@ -128,7 +144,7 @@ namespace ANN.Net.Transformers
 
                     // value row by value row; every output still adds its products in key order, starting from 0
                     Span<Quad> output = concatenated[i].AsSpan(offset, this.headDimension);
-                    for (int j = 0; j < length; j++)
+                    for (int j = 0; j < memoryLength; j++)
                     {
                         Utils.VectorMath.Axpy(scores[j], values[j].AsSpan(offset, this.headDimension), output);
                     }
@@ -144,19 +160,40 @@ namespace ANN.Net.Transformers
         }
 
         /// <summary>
-        /// Propagates the gradient of the outputs back to the inputs and updates all four projections
+        /// Propagates the gradient of the outputs of a self-attention back to its inputs and updates all four projections
         /// </summary>
         public Quad[][] Backpropagate(Quad[][] outputGradients)
+        {
+            var (queryGradients, keyGradients, valueGradients) = this.BackpropagateProjections(outputGradients);
+            return TransformerUtils.SequenceSum(TransformerUtils.SequenceSum(queryGradients, keyGradients), valueGradients);
+        }
+
+        /// <summary>
+        /// Propagates the gradient of the outputs back and updates all four projections; returns the gradient with
+        /// respect to the query inputs, and <paramref name="memoryGradients"/> with respect to the memory
+        /// </summary>
+        public Quad[][] Backpropagate(Quad[][] outputGradients, out Quad[][] memoryGradients)
+        {
+            var (queryGradients, keyGradients, valueGradients) = this.BackpropagateProjections(outputGradients);
+            memoryGradients = TransformerUtils.SequenceSum(keyGradients, valueGradients);
+            return queryGradients;
+        }
+
+        /// <summary>
+        /// Gradients with respect to the inputs of the query, key and value projections
+        /// </summary>
+        private (Quad[][] Queries, Quad[][] Keys, Quad[][] Values) BackpropagateProjections(Quad[][] outputGradients)
         {
             if (outputGradients == null) throw new ArgumentNullException(nameof(outputGradients));
             if (this.lastAttentionWeights == null) throw new InvalidOperationException("Propagate must be called before Backpropagate");
 
             int length = this.lastQueries.Length;
+            int memoryLength = this.lastKeys.Length;
             Quad[][] concatenatedGradients = this.outputProjection.Backpropagate(outputGradients);
 
             Quad[][] queryGradients = TransformerUtils.CreateSequence(length, this.ModelDimension);
-            Quad[][] keyGradients = TransformerUtils.CreateSequence(length, this.ModelDimension);
-            Quad[][] valueGradients = TransformerUtils.CreateSequence(length, this.ModelDimension);
+            Quad[][] keyGradients = TransformerUtils.CreateSequence(memoryLength, this.ModelDimension);
+            Quad[][] valueGradients = TransformerUtils.CreateSequence(memoryLength, this.ModelDimension);
 
             for (int head = 0; head < this.headsCount; head++)
             {
@@ -166,10 +203,10 @@ namespace ANN.Net.Transformers
                 for (int i = 0; i < length; i++)
                 {
                     Quad[] weights = attentionWeights[i];
-                    Quad[] weightGradients = new Quad[length];
+                    Quad[] weightGradients = new Quad[memoryLength];
                     Quad weightedGradientSum = 0;
 
-                    for (int j = 0; j < length; j++)
+                    for (int j = 0; j < memoryLength; j++)
                     {
                         if (this.IsMasked(i, j))
                         {
@@ -188,7 +225,7 @@ namespace ANN.Net.Transformers
                         weightedGradientSum += dot * weights[j];
                     }
 
-                    for (int j = 0; j < length; j++)
+                    for (int j = 0; j < memoryLength; j++)
                     {
                         if (this.IsMasked(i, j))
                         {
@@ -206,16 +243,87 @@ namespace ANN.Net.Transformers
                 }
             }
 
-            Quad[][] inputGradients = this.queryProjection.Backpropagate(queryGradients);
-            inputGradients = TransformerUtils.SequenceSum(inputGradients, this.keyProjection.Backpropagate(keyGradients));
-            inputGradients = TransformerUtils.SequenceSum(inputGradients, this.valueProjection.Backpropagate(valueGradients));
+            return (this.queryProjection.Backpropagate(queryGradients),
+                    this.keyProjection.Backpropagate(keyGradients),
+                    this.valueProjection.Backpropagate(valueGradients));
+        }
 
-            return inputGradients;
+        /// <summary>
+        /// Keys and values of <paramref name="memory"/> for <see cref="Step"/> in cross-attention; they do not change
+        /// while a sequence is decoded
+        /// </summary>
+        public AttentionCache Cache(Quad[][] memory)
+        {
+            if (memory == null) throw new ArgumentNullException(nameof(memory));
+
+            var cache = new AttentionCache();
+            cache.Keys.AddRange(this.keyProjection.Propagate(memory));
+            cache.Values.AddRange(this.valueProjection.Propagate(memory));
+            return cache;
+        }
+
+        /// <summary>
+        /// Output of one new position. In self-attention (<paramref name="selfAttention"/>) the key and value of
+        /// <paramref name="input"/> are appended to <paramref name="cache"/> first, and the position attends to every
+        /// cached one, which a causal mask allows; in cross-attention it attends to the cached memory
+        /// </summary>
+        public Quad[] Step(Quad[] input, AttentionCache cache, bool selfAttention)
+        {
+            if (input == null) throw new ArgumentNullException(nameof(input));
+            if (cache == null) throw new ArgumentNullException(nameof(cache));
+
+            Quad[][] inputs = { input };
+            Quad[] query = this.queryProjection.Propagate(inputs)[0];
+            if (selfAttention)
+            {
+                cache.Keys.Add(this.keyProjection.Propagate(inputs)[0]);
+                cache.Values.Add(this.valueProjection.Propagate(inputs)[0]);
+            }
+
+            int memoryLength = cache.Keys.Count;
+            Quad[] concatenated = new Quad[this.ModelDimension];
+            for (int head = 0; head < this.headsCount; head++)
+            {
+                int offset = head * this.headDimension;
+                Quad[] scores = new Quad[memoryLength];
+                for (int j = 0; j < memoryLength; j++)
+                {
+                    Quad[] key = cache.Keys[j];
+                    Quad dot = 0;
+                    for (int c = 0; c < this.headDimension; c++)
+                    {
+                        dot += query[offset + c] * key[offset + c];
+                    }
+
+                    scores[j] = dot * this.scale;
+                }
+
+                TransformerUtils.SoftMax(scores);
+
+                // in the order of Propagate, so a cached position computes the same values
+                Span<Quad> output = concatenated.AsSpan(offset, this.headDimension);
+                for (int j = 0; j < memoryLength; j++)
+                {
+                    Utils.VectorMath.Axpy(scores[j], cache.Values[j].AsSpan(offset, this.headDimension), output);
+                }
+            }
+
+            return this.outputProjection.Propagate(new[] { concatenated })[0];
         }
 
         private bool IsMasked(int queryPosition, int keyPosition)
         {
             return this.useCausalMask && keyPosition > queryPosition;
         }
+    }
+
+    /// <summary>
+    /// Projected keys and values of the positions an attention has seen, one row per position
+    /// </summary>
+    internal sealed class AttentionCache
+    {
+        public List<Quad[]> Keys { get; } = new List<Quad[]>();
+
+        public List<Quad[]> Values { get; } = new List<Quad[]>();
     }
 }

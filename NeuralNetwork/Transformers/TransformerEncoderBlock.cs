@@ -39,10 +39,8 @@ namespace ANN.Net.Transformers
             this.attentionNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
             this.attention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask, optimizerType, initializationType, optimizers);
             this.feedForwardNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
-            this.feedForward = feedForwardType == FeedForwardType.MixtureOfExperts
-                ? new Experts.MixtureOfExpertsFeedForward(modelDimension, feedForwardDimension, expertsCount, expertsPerToken, loadBalancingWeight,
-                                                          feedForwardActivationType, optimizerType, initializationType, optimizers)
-                : CreateFeedForward(feedForwardType, modelDimension, feedForwardDimension, feedForwardActivationType, optimizerType, initializationType, optimizers);
+            this.feedForward = CreateFeedForward(feedForwardType, modelDimension, feedForwardDimension, feedForwardActivationType, optimizerType,
+                                                 initializationType, optimizers, expertsCount, expertsPerToken, loadBalancingWeight);
 
             // after the weights, and nothing is drawn without dropout, so such a network keeps its weights
             this.mode = mode ?? new Convolutional.NetworkMode();
@@ -96,16 +94,35 @@ namespace ANN.Net.Transformers
             return TransformerUtils.SequenceSum(residualGradients, attentionGradients);
         }
 
-        private static IFeedForwardNetwork CreateFeedForward(FeedForwardType feedForwardType,
-                                                             int modelDimension,
-                                                             int feedForwardDimension,
-                                                             ActivationTypes activationType,
-                                                             OptimizerTypes optimizerType,
-                                                             WeightInitType initializationType,
-                                                             ICollection<LearningRateOptimizer> optimizers)
+        /// <summary>
+        /// Output of one new position of a causal block without dropout; see <see cref="MultiHeadAttention.Step"/>
+        /// </summary>
+        public Quad[] Step(Quad[] input, AttentionCache cache)
+        {
+            Quad[] attended = this.attention.Step(this.attentionNormalization.Propagate(new[] { input })[0], cache, selfAttention: true);
+            Quad[][] residual = TransformerUtils.SequenceSum(new[] { input }, new[] { attended });
+
+            Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(residual));
+            return TransformerUtils.SequenceSum(residual, transformed)[0];
+        }
+
+        internal static IFeedForwardNetwork CreateFeedForward(FeedForwardType feedForwardType,
+                                                              int modelDimension,
+                                                              int feedForwardDimension,
+                                                              ActivationTypes activationType,
+                                                              OptimizerTypes optimizerType,
+                                                              WeightInitType initializationType,
+                                                              ICollection<LearningRateOptimizer> optimizers,
+                                                              int expertsCount,
+                                                              int expertsPerToken,
+                                                              float loadBalancingWeight)
         {
             switch (feedForwardType)
             {
+                case FeedForwardType.MixtureOfExperts:
+                    return new Experts.MixtureOfExpertsFeedForward(modelDimension, feedForwardDimension, expertsCount, expertsPerToken, loadBalancingWeight,
+                                                                   activationType, optimizerType, initializationType, optimizers);
+
                 case FeedForwardType.Matrix:
                     return new FeedForwardNetwork(modelDimension, feedForwardDimension, activationType, optimizerType, initializationType, optimizers);
 

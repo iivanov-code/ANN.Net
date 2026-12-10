@@ -13,7 +13,7 @@ namespace ANN.Net.Transformers
     /// a stack of <see cref="TransformerEncoderBlock"/>s, a final normalization and an output projection
     /// </summary>
     [Serializable]
-    internal sealed class TransformerNetwork : ISequenceNetwork, ITrainingMode
+    internal sealed class TransformerNetwork : ISequenceNetwork, ITrainingMode, IIncrementalDecoder
     {
         private const double LOG_EPSILON = 1e-7;
 
@@ -152,23 +152,63 @@ namespace ANN.Net.Transformers
             if (sequence.Length > this.settings.MaxSequenceLength)
                 throw new ArgumentException($"Sequence is longer than the maximum of {this.settings.MaxSequenceLength}", nameof(sequence));
 
-            Quad[][] hidden = this.inputProjection.Propagate(sequence);
-            for (int t = 0; t < hidden.Length; t++)
-            {
-                for (int i = 0; i < hidden[t].Length; i++)
-                {
-                    hidden[t][i] += this.positionalEncodings[t][i];
-                }
-            }
-
+            Quad[][] hidden = this.Embed(sequence, 0);
             foreach (TransformerEncoderBlock block in this.blocks)
             {
                 hidden = block.Propagate(hidden);
             }
 
-            hidden = this.outputNormalization.Propagate(hidden);
-            Quad[][] outputs = this.outputProjection.Propagate(hidden);
+            Quad[][] outputs = this.Output(hidden);
+            this.Values = outputs;
+            return outputs;
+        }
 
+        /// <summary>
+        /// True with a causal mask; see <see cref="IIncrementalDecoder"/>
+        /// </summary>
+        public bool CanDecodeIncrementally => this.settings.UseCausalMask;
+
+        /// <summary>
+        /// Decodes one position at a time with a key-value cache in every block
+        /// </summary>
+        public IDecodingSession BeginDecoding()
+        {
+            if (!this.CanDecodeIncrementally)
+                throw new InvalidOperationException("Only a transformer with a causal mask can decode one position at a time");
+
+            AttentionCache[] caches = this.blocks.Select(_ => new AttentionCache()).ToArray();
+            return new DecodingSession(this.settings.MaxSequenceLength, this.settings.InputDimension, (input, position) =>
+            {
+                Quad[] hidden = this.Embed(new[] { input }, position)[0];
+                for (int b = 0; b < this.blocks.Count; b++)
+                {
+                    hidden = this.blocks[b].Step(hidden, caches[b]);
+                }
+
+                return this.Output(new[] { hidden })[0];
+            });
+        }
+
+        /// <summary>
+        /// Input projection plus the positional encodings from <paramref name="start"/> on
+        /// </summary>
+        private Quad[][] Embed(Quad[][] sequence, int start)
+        {
+            Quad[][] hidden = this.inputProjection.Propagate(sequence);
+            for (int t = 0; t < hidden.Length; t++)
+            {
+                for (int i = 0; i < hidden[t].Length; i++)
+                {
+                    hidden[t][i] += this.positionalEncodings[start + t][i];
+                }
+            }
+
+            return hidden;
+        }
+
+        private Quad[][] Output(Quad[][] hidden)
+        {
+            Quad[][] outputs = this.outputProjection.Propagate(this.outputNormalization.Propagate(hidden));
             if (this.settings.OutputApplySoftMax)
             {
                 for (int t = 0; t < outputs.Length; t++)
@@ -177,7 +217,6 @@ namespace ANN.Net.Transformers
                 }
             }
 
-            this.Values = outputs;
             return outputs;
         }
 

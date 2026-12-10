@@ -19,7 +19,7 @@ using ANN.Net.Utils;
 namespace ANN.Net
 {
     /// <summary>
-    /// Saves transformers, recurrent networks, word2vec embeddings, tokenizers and language models so that they load
+    /// Saves transformers, encoder-decoder transformers, recurrent networks, word2vec embeddings, tokenizers and language models so that they load
     /// ready to train on, unlike the compact copies of <see cref="CompactNetworkSerializer"/>, which only compute
     /// outputs. A file is a JSON header with the settings and the positions of the dropout masks and random numbers,
     /// followed by every trainable array in binary form with its learning rate, weight decay and, with
@@ -33,6 +33,7 @@ namespace ANN.Net
         private static readonly byte[] Magic = Encoding.ASCII.GetBytes("ANNM");
 
         private const string TransformerKind = "Transformer";
+        private const string EncoderDecoderKind = "EncoderDecoder";
         private const string RecurrentKind = "Recurrent";
         private const string Word2VecKind = "Word2Vec";
         private const string TokenizerKind = "Tokenizer";
@@ -41,6 +42,10 @@ namespace ANN.Net
         public static void Save(ISequenceNetwork network, string filePath, SaveOptions options = null) => SaveFile(network, filePath, options);
 
         public static void Save(ISequenceNetwork network, Stream stream, SaveOptions options = null) => SaveModel(network, stream, options);
+
+        public static void Save(IEncoderDecoderNetwork network, string filePath, SaveOptions options = null) => SaveFile(network, filePath, options);
+
+        public static void Save(IEncoderDecoderNetwork network, Stream stream, SaveOptions options = null) => SaveModel(network, stream, options);
 
         public static void Save(IEmbeddingNetwork embeddings, string filePath, SaveOptions options = null) => SaveFile(embeddings, filePath, options);
 
@@ -60,6 +65,10 @@ namespace ANN.Net
         public static ISequenceNetwork LoadSequence(string filePath) => LoadFile<ISequenceNetwork>(filePath);
 
         public static ISequenceNetwork LoadSequence(Stream stream) => LoadModel<ISequenceNetwork>(stream);
+
+        public static IEncoderDecoderNetwork LoadEncoderDecoder(string filePath) => LoadFile<IEncoderDecoderNetwork>(filePath);
+
+        public static IEncoderDecoderNetwork LoadEncoderDecoder(Stream stream) => LoadModel<IEncoderDecoderNetwork>(stream);
 
         public static IEmbeddingNetwork LoadEmbeddings(string filePath) => LoadFile<IEmbeddingNetwork>(filePath);
 
@@ -171,10 +180,17 @@ namespace ANN.Net
             switch (model)
             {
                 case TransformerNetwork transformer:
-                    return Network(TransformerKind, Enumerate(transformer), tensors, document =>
+                    return Network(TransformerKind, Enumerate(transformer.EnumerateTensors), tensors, document =>
                     {
                         document.Transformer = transformer.Settings;
                         document.Training = transformer.Training;
+                    });
+
+                case EncoderDecoderNetwork encoderDecoder:
+                    return Network(EncoderDecoderKind, Enumerate(encoderDecoder.EnumerateTensors), tensors, document =>
+                    {
+                        document.EncoderDecoder = encoderDecoder.Settings;
+                        document.Training = encoderDecoder.Training;
                     });
 
                 case RecurrentNetwork recurrent:
@@ -215,11 +231,11 @@ namespace ANN.Net
             }
         }
 
-        private static ReplicaContext Enumerate(TransformerNetwork transformer)
+        private static ReplicaContext Enumerate(Func<ReplicaContext> enumerate)
         {
             try
             {
-                return transformer.EnumerateTensors();
+                return enumerate();
             }
             catch (NotSupportedException exception)
             {
@@ -256,6 +272,12 @@ namespace ANN.Net
                         Restore(document, transformer.EnumerateTensors(), tensors);
                         transformer.Training = document.Training ?? true;
                         return transformer;
+
+                    case EncoderDecoderKind:
+                        var encoderDecoder = new EncoderDecoderNetwork(Required(document.EncoderDecoder, "encoder-decoder settings"));
+                        Restore(document, encoderDecoder.EnumerateTensors(), tensors);
+                        encoderDecoder.Training = document.Training ?? true;
+                        return encoderDecoder;
 
                     case RecurrentKind:
                         var recurrent = new RecurrentNetwork(Required(document.Recurrent, "recurrent settings"));

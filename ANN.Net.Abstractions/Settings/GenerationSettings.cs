@@ -27,5 +27,14 @@ namespace ANN.Net.Abstractions.Settings
         /// </summary>
         [DefaultValue(true)]
         public bool StopAtEndToken { get; set; } = true;
+
+        /// <summary>
+        /// Decode with a key-value cache (or, in a recurrent network, the state) while the sequence fits in the context,
+        /// when the network supports it (<see cref="Interfaces.IIncrementalDecoder"/>): each new token then costs one step
+        /// instead of a propagation of the whole context. The tokens are the same; once the sequence is longer than the
+        /// context, every token propagates the last context again
+        /// </summary>
+        [DefaultValue(true)]
+        public bool UseCache { get; set; } = true;
     }
 }

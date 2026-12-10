@@ -712,14 +712,15 @@ the state drifts apart.
 ### Transformers, recurrent networks, embeddings and language models
 
 `ModelSerializer` saves the networks that work on sequences so that they load ready to train on, where a compact copy
-only computes outputs: transformers (also mixture-of-experts transformers), recurrent networks, word2vec embeddings,
-BPE tokenizers, and language models with their tokenizer, network and embeddings in one file:
+only computes outputs: transformers (also mixture-of-experts and encoder-decoder transformers), recurrent networks,
+word2vec embeddings, BPE tokenizers, and language models with their tokenizer, network and embeddings in one file:
 
 ```csharp
 ModelSerializer.Save(languageModel, "model.annm", new SaveOptions { OptimizerState = true });
 ILanguageModel model = ModelSerializer.LoadLanguageModel("model.annm");
 
 ModelSerializer.Save(transformer, stream);               // LoadSequence: transformers and recurrent networks
+ModelSerializer.Save(encoderDecoder, stream);            // LoadEncoderDecoder
 ModelSerializer.Save(word2Vec, stream);                  // LoadEmbeddings
 ModelSerializer.Save(tokenizer, stream);                 // LoadTokenizer
 ```
@@ -843,6 +844,58 @@ differences, the input gradients of an expert block, that unchosen experts do no
 match the network, and that with the same work per token a mixture of 4 experts learns a task whose tokens follow
 four different rules better than a dense network (cross entropy 0.50 against 0.62), and that an expert language model
 learns the periodic language (perplexity 1.17).
+
+### Encoder-decoder transformers
+
+`NetworkFactory.BuildEncoderDecoder` builds a sequence-to-sequence transformer (translation, summarization, any task
+whose output sequence is not aligned with its input). The encoder reads the whole source; every decoder block attends
+to the earlier decoder positions (masked self-attention), then to the encoded source (cross-attention), then applies
+its feed-forward network, each in the pre-normalization layout with dropout and a residual connection. Feed-forward
+networks can be dense or mixtures of experts.
+
+```csharp
+IEncoderDecoderNetwork network = NetworkFactory.BuildEncoderDecoder(new EncoderDecoderSettings
+{
+    SourceDimension = 32, DecoderInputDimension = 33, OutputDimension = 32,   // 33: the targets plus a start symbol
+    ModelDimension = 64, HeadsCount = 4, FeedForwardDimension = 128,
+    EncoderLayersCount = 3, DecoderLayersCount = 3,
+    MaxSourceLength = 64, MaxTargetLength = 64,
+    OutputApplySoftMax = true, OptimizerType = OptimizerTypes.Adam, Dropout = 0.1f
+});
+
+// teacher forcing: the decoder reads the targets shifted right by one, behind a start symbol
+network.Propagate(source, decoderInputs);
+network.Backpropagate(targets);
+network.TrainBatch(sources, decoderInputsList, targetsList);           // on all processors, as for transformers
+
+// generation: the source is encoded once, every step feeds the last output back
+IDecodingSession session = network.BeginDecoding(source);
+Quad[] output = session.Next(startSymbol);
+```
+
+The gradients reach the source through every cross-attention and add up in the encoder output. The tests check
+cross-attention, the decoder block and the whole network against finite differences (gradients with respect to both
+the source and the decoder inputs), that a decoder position does not see later decoder inputs but sees the whole
+source, batch training, saving with `ModelSerializer`, and that a small network learns to reverse sequences it may
+not have seen (greedy decoding, at least 90 % of the symbols right).
+
+### Decoding with a key-value cache
+
+A causal transformer, an encoder-decoder transformer and a forward recurrent network decode one position at a time
+with `IDecodingSession`: a transformer keeps the keys and values every attention computed for the earlier positions,
+so a new position projects only itself and attends to the cached rows, and a recurrent network keeps its state. The
+outputs are those of `Propagate` over the sequence so far, without dropout.
+
+```csharp
+IDecodingSession session = ((IIncrementalDecoder)transformer).BeginDecoding();   // CanDecodeIncrementally: causal mask
+foreach (Quad[] input in prompt) output = session.Next(input);
+```
+
+Generating 128 tokens with a transformer of d = 128 and 4 layers takes 30 ms with the cache against 1.2 s when every
+token propagates the whole sequence again. Language models use it on their own (`GenerationSettings.UseCache`, on by
+default) and generate the same tokens as without it; the tests check that for transformers, expert transformers and
+recurrent networks, also past the context length, where the model propagates the last `ContextLength` tokens again
+for every token because the window moves.
 
 ## Recurrent networks (LSTM and GRU)
 
@@ -1679,4 +1732,5 @@ Quad[] next = model.PredictNext(tokenizer.Encode("Once upon a"));  // distributi
 With word2vec embeddings the vectors are fixed input features and the
 transformer's input projection learns on top of them; without them the
 input is one-hot and the input projection is the embedding table. Generation
-re-propagates the last `ContextLength` tokens for every new token.
+decodes with a key-value cache while the sequence fits in the context (see "Decoding with a key-value cache") and
+re-propagates the last `ContextLength` tokens for every new token after that.
