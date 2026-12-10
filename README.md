@@ -760,8 +760,8 @@ random) masks, and the expert usage counts of a mixture-of-experts transformer. 
 
 The JSON is read and written by code generated at compile time (System.Text.Json source generation), without
 reflection, so saving and loading also work in trimmed and native ahead-of-time compiled applications
-(`PublishAot`). Training, compact networks (`CompactNetworkSerializer`, a binary format) and ONNX export work there
-too. A native test application that trains, saves, loads, compacts and exports every kind of network publishes
+(`PublishAot`). Training, quantization-aware training, compact networks (`CompactNetworkSerializer`, a binary
+format), ONNX export and ONNX import work there too. A native test application that trains, saves, loads, compacts and exports every kind of network publishes
 without trimming or AOT warnings.
 
 ## ONNX export
