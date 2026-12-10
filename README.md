@@ -758,6 +758,68 @@ session = ort.InferenceSession("my-network.onnx")
 outputs = session.run(None, {"input": np.array([[0.5, -1.0]], dtype=np.float32)})[0]
 ```
 
+## ONNX import
+
+`OnnxImporter` loads ONNX models, such as those exported from PyTorch, Keras/TensorFlow or
+scikit-learn, or written by `OnnxExporter`, and runs them as an `OnnxModel`. It needs no ONNX Runtime and
+no native library: it is a small interpreter in plain C#, so it runs the same on every machine.
+
+```csharp
+OnnxModel model = OnnxImporter.Load(@"C:\models\classifier.onnx");   // also a Stream or byte[]
+
+// named inputs and outputs, numpy broadcasting rules
+IReadOnlyDictionary<string, OnnxTensor> outputs = model.Run(new Dictionary<string, OnnxTensor>
+{
+    ["input"] = new OnnxTensor(new float[] { 0.5f, -1f, 2f }, 1, 3)    // data, then the shape
+});
+
+// a model with one float input [batch, ...] and one output is an ICompactNetwork
+ICompactNetwork network = model;
+Quad[] scores = network.Propagate(0.5f, -1f, 2f);
+float[][] batch = network.PropagateBatch(samples);
+```
+
+`model.Inputs`, `model.Outputs`, `model.Operators` and `model.OpsetVersion` describe the graph. The
+model folds constants when it loads, drops intermediate values after their last use, and keeps no state
+between runs, so one model can serve several threads at once.
+
+It reads every opset of the default ONNX domain, float, float16, bfloat16 and integer tensors, and these
+110 operators (`OnnxImporter.SupportedOperators`), with the attribute and input forms of each opset:
+
+Abs, Acos, Acosh, Add, And, ArgMax, ArgMin, Asin, Asinh, Atan, Atanh, AveragePool, BatchNormalization,
+Cast, CastLike, Ceil, Celu, Clip, Concat, Constant, ConstantOfShape, Conv, ConvTranspose, Cos, Cosh,
+DequantizeLinear, Div, Dropout, Elu, Equal, Erf, Exp, Expand, Flatten, Floor, Gather, Gelu, Gemm,
+GlobalAveragePool, GlobalMaxPool, Greater, GreaterOrEqual, HardSigmoid, HardSwish, Identity,
+InstanceNormalization, IsInf, IsNaN, LayerNormalization, LeakyRelu, Less, LessOrEqual, Log, LogSoftmax,
+MatMul, Max, MaxPool, Mean, Min, Mish, Mod, Mul, Neg, Not, Or, PRelu, Pad, Pow, QuantizeLinear, Range,
+Reciprocal, ReduceL1, ReduceL2, ReduceLogSumExp, ReduceMax, ReduceMean, ReduceMin, ReduceProd, ReduceSum,
+ReduceSumSquare, Relu, Reshape, Resize, Round, Selu, Shape, Shrink, Sigmoid, Sign, Sin, Sinh, Size,
+Slice, Softmax, Softplus, Softsign, Split, Sqrt, Squeeze, Sub, Sum, Tan, Tanh, ThresholdedRelu, Tile,
+Transpose, Unsqueeze, Upsample, Where, Xor.
+
+Convolutions and pools are 1-D or 2-D, with strides, dilations, paddings, `auto_pad`, groups
+(depthwise included) and `ceil_mode`. `Resize` covers the nearest and linear modes. A model with other
+operators, control flow (`If`, `Loop`, `Scan`), recurrent operators (`LSTM`, `GRU`) or external weight
+files fails to load with a `NotSupportedException` that names what is missing. Every operator is tested
+against ONNX Runtime, and every model the exporter writes is imported again and compared.
+
+### Training an imported network
+
+`OnnxImporter.ToMatrixNetwork` turns an imported multilayer perceptron into a matrix network (see
+[Matrix networks](#matrix-networks)) that keeps training with ANN.Net. It accepts chains of `Gemm`, or
+`MatMul` with a bias `Add`, each followed by an optional `Relu`, `Sigmoid`, `Tanh`, `Softplus`, `Softsign`,
+`Atan`, `Sin` or `LeakyRelu` (slope 0.01 or 0.25), with `Flatten`, `Identity` and `Dropout` anywhere,
+which is what PyTorch writes for `nn.Sequential` of `nn.Linear` layers. Networks written by
+`OnnxExporter` convert back too.
+
+```csharp
+IMatrixNetwork network = OnnxImporter.ToMatrixNetwork(model, OptimizerTypes.Adam, LossFunctionTypes.CrossEntropy);
+network.TrainBatch(inputs, targets);
+```
+
+The soft-max of matrix networks divides the outputs by their sum instead of exponentiating them, so a
+model that ends in ONNX `Softmax` does not convert: export the logits instead.
+
 ## Transformer
 
 `NetworkFactory.BuildTransformer` builds an encoder-only transformer that maps a

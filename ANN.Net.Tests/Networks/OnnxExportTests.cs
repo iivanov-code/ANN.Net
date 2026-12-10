@@ -28,6 +28,15 @@ namespace ANN.Net.Tests.Networks
         /// weights followed by a matrix product with an integer product that also quantizes the inputs</param>
         internal static float[][] Run(byte[] model, float[][] samples, string inputName = "input", bool optimize = true)
         {
+            float[][] results = RunSession(model, samples, inputName, optimize);
+
+            // every exported model also imports and computes what ONNX Runtime computes for the graph as written
+            AssertClose(optimize ? RunSession(model, samples, inputName, false) : results, OnnxImporter.Load(model).PropagateBatch(samples), "the imported model");
+            return results;
+        }
+
+        private static float[][] RunSession(byte[] model, float[][] samples, string inputName, bool optimize)
+        {
             using var sessionOptions = new SessionOptions();
             if (!optimize) sessionOptions.GraphOptimizationLevel = GraphOptimizationLevel.ORT_DISABLE_ALL;
             using var session = new InferenceSession(model, sessionOptions);
@@ -41,6 +50,24 @@ namespace ANN.Net.Tests.Networks
             float[] output = results[0].GetTensorDataAsSpan<float>().ToArray();
             int outputs = output.Length / samples.Length;
             return Enumerable.Range(0, samples.Length).Select(i => output.Skip(i * outputs).Take(outputs).ToArray()).ToArray();
+        }
+
+        /// <summary>
+        /// Equal up to float rounding, relative to the largest value of every sample
+        /// </summary>
+        internal static void AssertClose(float[][] expected, float[][] actual, string what, float tolerance = 1e-4f)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.Equal(expected[i].Length, actual[i].Length);
+                float scale = Math.Max(1f, expected[i].Max(Math.Abs));
+                for (int j = 0; j < expected[i].Length; j++)
+                {
+                    Assert.True(Math.Abs(expected[i][j] - actual[i][j]) <= tolerance * scale,
+                                $"Sample {i}, value {j}: ONNX Runtime gave {expected[i][j]}, {what} {actual[i][j]}");
+                }
+            }
         }
 
         private static void AssertSameAsNetwork(INetwork network, int inputs, OnnxExportOptions options = null)

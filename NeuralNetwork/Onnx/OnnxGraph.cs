@@ -83,6 +83,16 @@ namespace ANN.Net.Onnx
             }
         }
 
+        /// <summary>
+        /// An initializer of any data type from its little-endian bytes
+        /// </summary>
+        public string RawTensor(string prefix, int dataType, byte[] raw, params long[] dims)
+        {
+            string name = Name(prefix);
+            initializers.Add(w => WriteTensor(w, name, dataType, raw, dims));
+            return name;
+        }
+
         public string Int64Tensor(string prefix, long[] values, params long[] dims)
         {
             string name = Name(prefix);
@@ -105,6 +115,26 @@ namespace ANN.Net.Onnx
             });
 
             return output;
+        }
+
+        /// <summary>
+        /// A node with several outputs; returns their names
+        /// </summary>
+        public string[] Node(string opType, string[] inputs, int outputs, Action<ProtoWriter> attributes = null)
+        {
+            string[] names = Enumerable.Range(0, outputs).Select(_ => Name(opType)).ToArray();
+            string name = Name(opType + "_node");
+
+            nodes.Add(w =>
+            {
+                foreach (string input in inputs) w.String(1, input);
+                foreach (string output in names) w.String(2, output);
+                w.String(3, name);
+                w.String(4, opType);
+                attributes?.Invoke(w);
+            });
+
+            return names;
         }
 
         public static Action<ProtoWriter> IntAttribute(string name, long value)
@@ -168,6 +198,42 @@ namespace ANN.Net.Onnx
                      graph.Message(12, v => WriteValueInfo(v, outputName, outputWidth));
                  })
                  .Message(8, opset => opset.String(1, string.Empty).Int64(2, OpsetVersion));
+
+            return model.ToArray();
+        }
+
+        /// <summary>
+        /// Encodes the model with any inputs (dimensions below 0 are left open) and outputs of the given data types, for
+        /// operator set <paramref name="opset"/>
+        /// </summary>
+        public byte[] ToModel(IEnumerable<(string Name, int DataType, long[] Dims)> inputs, IEnumerable<(string Name, int DataType)> outputs, long opset)
+        {
+            var model = new ProtoWriter();
+            model.Int64(1, opset >= 19 ? 9 : opset >= 15 ? 8 : IrVersion)
+                 .String(2, "ANN.Net")
+                 .Message(7, graph =>
+                 {
+                     foreach (var node in nodes) graph.Message(1, node);
+                     graph.String(2, "graph");
+                     foreach (var initializer in initializers) graph.Message(5, initializer);
+                     foreach (var (name, dataType, dims) in inputs)
+                     {
+                         graph.Message(11, v => v.String(1, name).Message(2, type => type.Message(1, tensor =>
+                         {
+                             tensor.Int64(1, dataType);
+                             tensor.Message(2, shape =>
+                             {
+                                 foreach (long dim in dims) shape.Message(1, d => _ = dim < 0 ? d.String(2, "n") : d.Int64(1, dim));
+                             });
+                         })));
+                     }
+
+                     foreach (var (name, dataType) in outputs)
+                     {
+                         graph.Message(12, v => v.String(1, name).Message(2, type => type.Message(1, tensor => tensor.Int64(1, dataType))));
+                     }
+                 })
+                 .Message(8, set => set.String(1, string.Empty).Int64(2, opset));
 
             return model.ToArray();
         }
