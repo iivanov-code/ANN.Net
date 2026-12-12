@@ -13,7 +13,7 @@ namespace ANN.Net.Transformers
     /// a stack of <see cref="TransformerEncoderBlock"/>s, a final normalization and an output projection
     /// </summary>
     [Serializable]
-    internal sealed class TransformerNetwork : ISequenceNetwork, ITrainingMode, IIncrementalDecoder
+    internal sealed class TransformerNetwork : IMaskedSequenceNetwork, ITrainingMode, IIncrementalDecoder
     {
         private const double LOG_EPSILON = 1e-7;
 
@@ -21,7 +21,7 @@ namespace ANN.Net.Transformers
         private readonly LinearProjection inputProjection;
         private readonly Quad[][] positionalEncodings;
         private readonly List<TransformerEncoderBlock> blocks;
-        private readonly LayerNormalization outputNormalization;
+        private readonly INormalization outputNormalization;
         private readonly LinearProjection outputProjection;
         private readonly Convolutional.NetworkMode mode;
 
@@ -59,10 +59,13 @@ namespace ANN.Net.Transformers
                                                             settings.ExpertsPerToken,
                                                             settings.LoadBalancingWeight,
                                                             settings.Dropout,
-                                                            this.mode));
+                                                            this.mode,
+                                                            settings.Attention,
+                                                            settings.Normalization,
+                                                            i));
             }
 
-            this.outputNormalization = new LayerNormalization(settings.ModelDimension, settings.OptimizerType, this.Optimizers);
+            this.outputNormalization = Normalization.Create(settings.Normalization, settings.ModelDimension, settings.OptimizerType, this.Optimizers);
 
             this.outputProjection = new LinearProjection(settings.ModelDimension,
                                                          settings.OutputDimension,
@@ -102,6 +105,25 @@ namespace ANN.Net.Transformers
             });
         }
 
+        /// <summary>
+        /// <see cref="TrainBatch(IReadOnlyList{Quad[][]}, IReadOnlyList{Quad[][]}, BatchOptions)"/> with a mask per sequence,
+        /// such as the padding or prefix of each; a null mask uses the settings
+        /// </summary>
+        public Quad TrainBatch(IReadOnlyList<Quad[][]> sequences, IReadOnlyList<Quad[][]> targets, IReadOnlyList<AttentionMask> masks, BatchOptions options = null)
+        {
+            if (sequences == null) throw new ArgumentNullException(nameof(sequences));
+            if (targets == null) throw new ArgumentNullException(nameof(targets));
+            if (masks == null) throw new ArgumentNullException(nameof(masks));
+            if (sequences.Count != targets.Count || sequences.Count != masks.Count) throw new ArgumentException("Every sequence needs targets and a mask", nameof(masks));
+
+            this.trainer ??= new BatchTrainer<TransformerNetwork>(context => new TransformerNetwork(this, context));
+            return this.trainer.Train(sequences.Count, options, (replica, i) =>
+            {
+                replica.Propagate(sequences[i], masks[i]);
+                return replica.Backpropagate(targets[i]);
+            });
+        }
+
         internal TransformerSettings Settings => this.settings;
 
         /// <summary>
@@ -127,7 +149,7 @@ namespace ANN.Net.Transformers
 
         internal IReadOnlyList<TransformerEncoderBlock> Blocks => this.blocks;
 
-        internal LayerNormalization OutputNormalization => this.outputNormalization;
+        internal INormalization OutputNormalization => this.outputNormalization;
 
         internal LinearProjection OutputProjection => this.outputProjection;
 
@@ -145,7 +167,12 @@ namespace ANN.Net.Transformers
 
         public bool OutputApplySoftMax => this.settings.OutputApplySoftMax;
 
-        public Quad[][] Propagate(Quad[][] sequence)
+        public Quad[][] Propagate(Quad[][] sequence) => this.Propagate(sequence, null);
+
+        /// <summary>
+        /// Propagation in which <paramref name="mask"/>, when given, replaces the causal setting in every block
+        /// </summary>
+        public Quad[][] Propagate(Quad[][] sequence, AttentionMask mask)
         {
             if (sequence == null) throw new ArgumentNullException(nameof(sequence));
             if (sequence.Length < 1) throw new ArgumentException("Sequence must not be empty", nameof(sequence));
@@ -155,7 +182,7 @@ namespace ANN.Net.Transformers
             Quad[][] hidden = this.Embed(sequence, 0);
             foreach (TransformerEncoderBlock block in this.blocks)
             {
-                hidden = block.Propagate(hidden);
+                hidden = block.Propagate(hidden, mask);
             }
 
             Quad[][] outputs = this.Output(hidden);
@@ -190,11 +217,46 @@ namespace ANN.Net.Transformers
         }
 
         /// <summary>
+        /// Propagates <paramref name="prompt"/> at once under <paramref name="promptMask"/> (such as a prefix the prompt
+        /// sees in both directions) and goes on one position at a time from there; the generated positions attend to
+        /// every earlier one, within the window and sparse pattern of the settings
+        /// </summary>
+        public IDecodingSession BeginDecoding(Quad[][] prompt, AttentionMask promptMask, out Quad[][] promptOutputs)
+        {
+            if (prompt == null) throw new ArgumentNullException(nameof(prompt));
+
+            bool training = this.mode.Training;
+            this.mode.Training = false;
+            try
+            {
+                promptOutputs = this.Propagate(prompt, promptMask);
+            }
+            finally
+            {
+                this.mode.Training = training;
+            }
+
+            AttentionCache[] caches = this.blocks.Select(x => x.Attention.CacheFromLast()).ToArray();
+            return new DecodingSession(this.settings.MaxSequenceLength, this.settings.InputDimension, (input, position) =>
+            {
+                Quad[] hidden = this.Embed(new[] { input }, position)[0];
+                for (int b = 0; b < this.blocks.Count; b++)
+                {
+                    hidden = this.blocks[b].Step(hidden, caches[b]);
+                }
+
+                return this.Output(new[] { hidden })[0];
+            }, prompt.Length);
+        }
+
+        /// <summary>
         /// Input projection plus the positional encodings from <paramref name="start"/> on
         /// </summary>
         private Quad[][] Embed(Quad[][] sequence, int start)
         {
             Quad[][] hidden = this.inputProjection.Propagate(sequence);
+            if (!UsesSinusoidalPositions(this.settings.Attention)) return hidden;
+
             for (int t = 0; t < hidden.Length; t++)
             {
                 for (int i = 0; i < hidden[t].Length; i++)
@@ -234,7 +296,11 @@ namespace ANN.Net.Transformers
             {
                 if (targets[t].Length != this.settings.OutputDimension)
                     throw new ArgumentException($"Expected targets of size {this.settings.OutputDimension} but found {targets[t].Length}", nameof(targets));
+            }
 
+            targets = SmoothLabels(targets, this.settings.LabelSmoothing, this.settings.OutputApplySoftMax);
+            for (int t = 0; t < targets.Length; t++)
+            {
                 errors[t] = new Quad[targets[t].Length];
                 for (int i = 0; i < targets[t].Length; i++)
                 {
@@ -302,6 +368,41 @@ namespace ANN.Net.Transformers
             return difference * difference / 2;
         }
 
+        /// <summary>
+        /// Whether sinusoidal encodings are added to the inputs; the other position methods work inside the attention
+        /// </summary>
+        internal static bool UsesSinusoidalPositions(AttentionSettings attention) =>
+            attention == null || attention.PositionEncoding == Abstractions.Enums.PositionEncodingType.Sinusoidal;
+
+        /// <summary>
+        /// Soft-max targets moved towards the uniform distribution: (1 - ε) t + ε / K. Other outputs stay
+        /// </summary>
+        internal static Quad[][] SmoothLabels(Quad[][] targets, float smoothing, bool softMax)
+        {
+            if (smoothing == 0 || !softMax) return targets;
+
+            var smoothed = new Quad[targets.Length][];
+            for (int t = 0; t < targets.Length; t++)
+            {
+                smoothed[t] = new Quad[targets[t].Length];
+                for (int i = 0; i < targets[t].Length; i++)
+                {
+                    smoothed[t][i] = ((1 - smoothing) * targets[t][i]) + (smoothing / targets[t].Length);
+                }
+            }
+
+            return smoothed;
+        }
+
+        internal static void ValidateModern(int modelDimension, int headsCount, AttentionSettings attention, Abstractions.Enums.NormalizationType normalization,
+                                            float labelSmoothing, Abstractions.Enums.FeedForwardType feedForwardType)
+        {
+            AttentionLayout.Validate(modelDimension, headsCount, attention);
+            if (!Enum.IsDefined(normalization)) throw new ArgumentException("Invalid value", nameof(normalization));
+            if (!Enum.IsDefined(feedForwardType)) throw new ArgumentException("Invalid value", nameof(feedForwardType));
+            if (!(labelSmoothing >= 0 && labelSmoothing < 1)) throw new ArgumentException("Must be in [0, 1)", nameof(labelSmoothing));
+        }
+
         private static void Validate(TransformerSettings settings)
         {
             if (settings.InputDimension < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.InputDimension));
@@ -314,6 +415,7 @@ namespace ANN.Net.Transformers
             if (!(settings.Dropout >= 0 && settings.Dropout < 1)) throw new ArgumentException("Must be in [0, 1)", nameof(settings.Dropout));
             if (settings.ModelDimension % settings.HeadsCount != 0)
                 throw new ArgumentException("Model dimension must be divisible by the heads count", nameof(settings.HeadsCount));
+            ValidateModern(settings.ModelDimension, settings.HeadsCount, settings.Attention, settings.Normalization, settings.LabelSmoothing, settings.FeedForwardType);
             if (settings.FeedForwardType == Abstractions.Enums.FeedForwardType.MixtureOfExperts)
             {
                 if (settings.ExpertsCount < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.ExpertsCount));

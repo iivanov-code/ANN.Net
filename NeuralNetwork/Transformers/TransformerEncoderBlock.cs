@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
 using ANN.Net.Abstractions.Enums;
+using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Optimizers;
+using ANN.Net.Abstractions.Settings;
 using ANN.Net.Optimizers;
 
 namespace ANN.Net.Transformers
@@ -13,9 +15,9 @@ namespace ANN.Net.Transformers
     [Serializable]
     internal class TransformerEncoderBlock
     {
-        private readonly LayerNormalization attentionNormalization;
+        private readonly INormalization attentionNormalization;
         private readonly MultiHeadAttention attention;
-        private readonly LayerNormalization feedForwardNormalization;
+        private readonly INormalization feedForwardNormalization;
         private readonly IFeedForwardNetwork feedForward;
         private readonly Convolutional.NetworkMode mode;
         private readonly Utils.Dropout attentionDropout;
@@ -34,16 +36,20 @@ namespace ANN.Net.Transformers
                                        int expertsPerToken = 2,
                                        float loadBalancingWeight = 0.01f,
                                        float dropout = 0,
-                                       Convolutional.NetworkMode mode = null)
+                                       Convolutional.NetworkMode mode = null,
+                                       AttentionSettings attentionSettings = null,
+                                       NormalizationType normalization = NormalizationType.LayerNorm,
+                                       int index = 0)
         {
-            this.attentionNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
-            this.attention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask, optimizerType, initializationType, optimizers);
-            this.feedForwardNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
+            this.mode = mode ?? new Convolutional.NetworkMode();
+            this.attentionNormalization = Normalization.Create(normalization, modelDimension, optimizerType, optimizers);
+            this.attention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask, optimizerType, initializationType, optimizers,
+                                                    attentionSettings, crossAttention: false, this.mode, featureSeed: index * 3);
+            this.feedForwardNormalization = Normalization.Create(normalization, modelDimension, optimizerType, optimizers);
             this.feedForward = CreateFeedForward(feedForwardType, modelDimension, feedForwardDimension, feedForwardActivationType, optimizerType,
                                                  initializationType, optimizers, expertsCount, expertsPerToken, loadBalancingWeight);
 
             // after the weights, and nothing is drawn without dropout, so such a network keeps its weights
-            this.mode = mode ?? new Convolutional.NetworkMode();
             this.attentionDropout = Utils.Dropout.Create(dropout);
             this.feedForwardDropout = Utils.Dropout.Create(dropout);
         }
@@ -63,15 +69,17 @@ namespace ANN.Net.Transformers
 
         public MultiHeadAttention Attention => this.attention;
 
-        internal LayerNormalization AttentionNormalization => this.attentionNormalization;
+        internal INormalization AttentionNormalization => this.attentionNormalization;
 
-        internal LayerNormalization FeedForwardNormalization => this.feedForwardNormalization;
+        internal INormalization FeedForwardNormalization => this.feedForwardNormalization;
 
         public IFeedForwardNetwork FeedForward => this.feedForward;
 
-        public Quad[][] Propagate(Quad[][] inputs)
+        public Quad[][] Propagate(Quad[][] inputs) => this.Propagate(inputs, null);
+
+        public Quad[][] Propagate(Quad[][] inputs, AttentionMask mask)
         {
-            Quad[][] attended = this.attention.Propagate(this.attentionNormalization.Propagate(inputs));
+            Quad[][] attended = this.attention.Propagate(this.attentionNormalization.Propagate(inputs), mask);
             if (this.attentionDropout != null) attended = this.attentionDropout.Apply(attended, this.mode.Training);
             Quad[][] residual = TransformerUtils.SequenceSum(inputs, attended);
 
@@ -125,6 +133,9 @@ namespace ANN.Net.Transformers
 
                 case FeedForwardType.Matrix:
                     return new FeedForwardNetwork(modelDimension, feedForwardDimension, activationType, optimizerType, initializationType, optimizers);
+
+                case FeedForwardType.Gated:
+                    return new GatedFeedForwardNetwork(modelDimension, feedForwardDimension, activationType, optimizerType, initializationType, optimizers);
 
                 case FeedForwardType.NeuronGraph:
                     return new NeuronFeedForwardNetwork(modelDimension, feedForwardDimension, activationType, optimizerType, initializationType, optimizers);

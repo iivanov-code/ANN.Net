@@ -95,6 +95,25 @@ namespace ANN.Net.Utils
         }
 
         /// <summary>
+        /// Key of the mask of one training propagation, or null outside training; with <see cref="Factor"/> the mask can be
+        /// computed element by element, and again in the backward pass, without being stored
+        /// </summary>
+        public ulong? NextKey(bool training)
+        {
+            if (!training || Rate == 0) return null;
+            return Mix(Mix(Seed + (stream * Golden)) + (counter.Position++ * Golden));
+        }
+
+        /// <summary>
+        /// 1 / (1 - rate) for a kept element of the mask of <paramref name="key"/>, 0 for a dropped one
+        /// </summary>
+        public Quad Factor(ulong key, long index)
+        {
+            float uniform = (Mix(key + ((ulong)(index + 1) * Golden)) >> 40) * (1f / (1 << 24));
+            return uniform >= Rate ? scale : 0;
+        }
+
+        /// <summary>
         /// The values with the dropped ones set to 0 and the others scaled; the same array outside training
         /// </summary>
         public Quad[] Apply(Quad[] values, bool training)

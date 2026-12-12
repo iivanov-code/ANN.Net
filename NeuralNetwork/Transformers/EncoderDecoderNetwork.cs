@@ -24,9 +24,9 @@ namespace ANN.Net.Transformers
         private readonly LinearProjection decoderInputProjection;
         private readonly Quad[][] positionalEncodings;
         private readonly List<TransformerEncoderBlock> encoderBlocks;
-        private readonly LayerNormalization memoryNormalization;
+        private readonly INormalization memoryNormalization;
         private readonly List<TransformerDecoderBlock> decoderBlocks;
-        private readonly LayerNormalization outputNormalization;
+        private readonly INormalization outputNormalization;
         private readonly LinearProjection outputProjection;
         private readonly Convolutional.NetworkMode mode;
 
@@ -54,10 +54,11 @@ namespace ANN.Net.Transformers
                 this.encoderBlocks.Add(new TransformerEncoderBlock(settings.ModelDimension, settings.HeadsCount, settings.FeedForwardDimension, false,
                                                                    settings.FeedForwardActivationType, settings.FeedForwardType, settings.OptimizerType,
                                                                    settings.InitializationType, this.Optimizers, settings.ExpertsCount,
-                                                                   settings.ExpertsPerToken, settings.LoadBalancingWeight, settings.Dropout, this.mode));
+                                                                   settings.ExpertsPerToken, settings.LoadBalancingWeight, settings.Dropout, this.mode,
+                                                                   settings.Attention, settings.Normalization, i));
             }
 
-            this.memoryNormalization = new LayerNormalization(settings.ModelDimension, settings.OptimizerType, this.Optimizers);
+            this.memoryNormalization = Normalization.Create(settings.Normalization, settings.ModelDimension, settings.OptimizerType, this.Optimizers);
 
             this.decoderBlocks = new List<TransformerDecoderBlock>(settings.DecoderLayersCount);
             for (int i = 0; i < settings.DecoderLayersCount; i++)
@@ -65,10 +66,11 @@ namespace ANN.Net.Transformers
                 this.decoderBlocks.Add(new TransformerDecoderBlock(settings.ModelDimension, settings.HeadsCount, settings.FeedForwardDimension,
                                                                    settings.FeedForwardActivationType, settings.FeedForwardType, settings.OptimizerType,
                                                                    settings.InitializationType, this.Optimizers, settings.ExpertsCount,
-                                                                   settings.ExpertsPerToken, settings.LoadBalancingWeight, settings.Dropout, this.mode));
+                                                                   settings.ExpertsPerToken, settings.LoadBalancingWeight, settings.Dropout, this.mode,
+                                                                   settings.Attention, settings.Normalization, settings.EncoderLayersCount + i));
             }
 
-            this.outputNormalization = new LayerNormalization(settings.ModelDimension, settings.OptimizerType, this.Optimizers);
+            this.outputNormalization = Normalization.Create(settings.Normalization, settings.ModelDimension, settings.OptimizerType, this.Optimizers);
             this.outputProjection = new LinearProjection(settings.ModelDimension, settings.OutputDimension, settings.OptimizerType,
                                                          settings.InitializationType, this.Optimizers);
         }
@@ -158,7 +160,11 @@ namespace ANN.Net.Transformers
             {
                 if (targets[t].Length != this.settings.OutputDimension)
                     throw new ArgumentException($"Expected targets of size {this.settings.OutputDimension} but found {targets[t].Length}", nameof(targets));
+            }
 
+            targets = TransformerNetwork.SmoothLabels(targets, this.settings.LabelSmoothing, this.settings.OutputApplySoftMax);
+            for (int t = 0; t < targets.Length; t++)
+            {
                 errors[t] = new Quad[targets[t].Length];
                 for (int i = 0; i < targets[t].Length; i++)
                 {
@@ -279,6 +285,8 @@ namespace ANN.Net.Transformers
         private Quad[][] Embed(LinearProjection projection, Quad[][] sequence, int start)
         {
             Quad[][] hidden = projection.Propagate(sequence);
+            if (!TransformerNetwork.UsesSinusoidalPositions(this.settings.Attention)) return hidden;
+
             for (int t = 0; t < hidden.Length; t++)
             {
                 for (int i = 0; i < hidden[t].Length; i++)
@@ -323,6 +331,8 @@ namespace ANN.Net.Transformers
             if (!(settings.Dropout >= 0 && settings.Dropout < 1)) throw new ArgumentException("Must be in [0, 1)", nameof(settings.Dropout));
             if (settings.ModelDimension % settings.HeadsCount != 0)
                 throw new ArgumentException("Model dimension must be divisible by the heads count", nameof(settings.HeadsCount));
+            TransformerNetwork.ValidateModern(settings.ModelDimension, settings.HeadsCount, settings.Attention, settings.Normalization, settings.LabelSmoothing,
+                                              settings.FeedForwardType);
             if (settings.FeedForwardType == Abstractions.Enums.FeedForwardType.MixtureOfExperts)
             {
                 if (settings.ExpertsCount < 1) throw new ArgumentException("Must be greater than 0", nameof(settings.ExpertsCount));

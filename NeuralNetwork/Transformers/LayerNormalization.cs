@@ -12,7 +12,7 @@ namespace ANN.Net.Transformers
     /// then rescales it with a trainable gain and offset per dimension
     /// </summary>
     [Serializable]
-    internal class LayerNormalization
+    internal class LayerNormalization : INormalization
     {
         internal const float EPSILON = 1e-5f;
 
@@ -49,6 +49,8 @@ namespace ANN.Net.Transformers
         }
 
         public LayerNormalization Replicate(ReplicaContext context) => new LayerNormalization(this, context);
+
+        INormalization INormalization.Replicate(ReplicaContext context) => this.Replicate(context);
 
         public int Dimension => this.gains.Length;
 

@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Optimizers;
+using ANN.Net.Abstractions.Settings;
 using ANN.Net.Optimizers;
 
 namespace ANN.Net.Transformers
@@ -14,11 +15,11 @@ namespace ANN.Net.Transformers
     [Serializable]
     internal sealed class TransformerDecoderBlock
     {
-        private readonly LayerNormalization selfAttentionNormalization;
+        private readonly INormalization selfAttentionNormalization;
         private readonly MultiHeadAttention selfAttention;
-        private readonly LayerNormalization crossAttentionNormalization;
+        private readonly INormalization crossAttentionNormalization;
         private readonly MultiHeadAttention crossAttention;
-        private readonly LayerNormalization feedForwardNormalization;
+        private readonly INormalization feedForwardNormalization;
         private readonly IFeedForwardNetwork feedForward;
         private readonly Convolutional.NetworkMode mode;
         private readonly Utils.Dropout selfAttentionDropout;
@@ -37,18 +38,23 @@ namespace ANN.Net.Transformers
                                        int expertsPerToken,
                                        float loadBalancingWeight,
                                        float dropout,
-                                       Convolutional.NetworkMode mode)
+                                       Convolutional.NetworkMode mode,
+                                       AttentionSettings attentionSettings = null,
+                                       NormalizationType normalization = NormalizationType.LayerNorm,
+                                       int index = 0)
         {
-            this.selfAttentionNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
-            this.selfAttention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask: true, optimizerType, initializationType, optimizers);
-            this.crossAttentionNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
-            this.crossAttention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask: false, optimizerType, initializationType, optimizers);
-            this.feedForwardNormalization = new LayerNormalization(modelDimension, optimizerType, optimizers);
+            this.mode = mode ?? new Convolutional.NetworkMode();
+            this.selfAttentionNormalization = Normalization.Create(normalization, modelDimension, optimizerType, optimizers);
+            this.selfAttention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask: true, optimizerType, initializationType, optimizers,
+                                                        attentionSettings, crossAttention: false, this.mode, featureSeed: (index * 3) + 1);
+            this.crossAttentionNormalization = Normalization.Create(normalization, modelDimension, optimizerType, optimizers);
+            this.crossAttention = new MultiHeadAttention(modelDimension, headsCount, useCausalMask: false, optimizerType, initializationType, optimizers,
+                                                         attentionSettings, crossAttention: true, this.mode, featureSeed: (index * 3) + 2);
+            this.feedForwardNormalization = Normalization.Create(normalization, modelDimension, optimizerType, optimizers);
             this.feedForward = TransformerEncoderBlock.CreateFeedForward(feedForwardType, modelDimension, feedForwardDimension, feedForwardActivationType,
                                                                          optimizerType, initializationType, optimizers, expertsCount, expertsPerToken,
                                                                          loadBalancingWeight);
 
-            this.mode = mode ?? new Convolutional.NetworkMode();
             this.selfAttentionDropout = Utils.Dropout.Create(dropout);
             this.crossAttentionDropout = Utils.Dropout.Create(dropout);
             this.feedForwardDropout = Utils.Dropout.Create(dropout);

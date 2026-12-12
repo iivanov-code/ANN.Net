@@ -23,6 +23,14 @@
         /// token's output is the sum of theirs weighted by their gates. Every expert has
         /// <see cref="Settings.TransformerSettings.FeedForwardDimension"/> hidden values
         /// </summary>
-        MixtureOfExperts = 2
+        MixtureOfExperts = 2,
+
+        /// <summary>
+        /// Gated linear unit (Shazeer, "GLU Variants Improve Transformer"): activation(x·W) ⊙ (x·V), then a projection
+        /// back. With <c>ActivationTypes.SWISH</c> it is SwiGLU (LLaMA, PaLM), with <c>ActivationTypes.GELU</c> GeGLU. It
+        /// has three weight matrices instead of two, so a third smaller <see cref="Settings.TransformerSettings.FeedForwardDimension"/>
+        /// keeps the same number of weights
+        /// </summary>
+        Gated = 3
     }
 }

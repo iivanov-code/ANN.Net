@@ -95,5 +95,19 @@ namespace ANN.Net.Abstractions.Settings
         /// <see cref="Interfaces.ITrainingMode"/>; set <c>Training</c> to false for inference
         /// </summary>
         public float Dropout { get; set; }
+
+        /// <summary>
+        /// Heads, positions, masks and algorithm of the attention; null uses the defaults of <see cref="AttentionSettings"/>
+        /// </summary>
+        public AttentionSettings Attention { get; set; }
+
+        [DefaultValue(NormalizationType.LayerNorm)]
+        public NormalizationType Normalization { get; set; }
+
+        /// <summary>
+        /// Label smoothing ε of a soft-max output (Szegedy et al.): the targets become (1 - ε) · target + ε / outputs, so
+        /// the network is not pushed toward certainty; 0 (the default) turns it off
+        /// </summary>
+        public float LabelSmoothing { get; set; }
     }
 }

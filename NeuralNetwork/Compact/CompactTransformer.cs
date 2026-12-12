@@ -27,6 +27,7 @@ namespace ANN.Net.Compact
         public CompactTransformer(TransformerNetwork network, CompactOptions options = null)
         {
             options ??= new CompactOptions();
+            CheckSupported(network.Settings);
             Precision = options.Precision;
             InputDimension = network.Settings.InputDimension;
             ModelDimension = network.Settings.ModelDimension;
@@ -37,7 +38,7 @@ namespace ANN.Net.Compact
 
             inputProjection = new Projection(network.InputProjection);
             blocks = network.Blocks.Select(x => new Block(x)).ToArray();
-            outputNormalization = new Norm(network.OutputNormalization);
+            outputNormalization = new Norm((LayerNormalization)network.OutputNormalization);
             outputProjection = new Projection(network.OutputProjection);
 
             // weights are pruned and stored once the threshold over all of them is known
@@ -45,6 +46,28 @@ namespace ANN.Net.Compact
             foreach (Projection projection in Projections()) projection.Seal(threshold, Precision);
             foreach (Block block in blocks) block.Seal(threshold, Precision);
             (ParameterCount, SizeInBytes) = Sizes();
+        }
+
+        /// <summary>
+        /// A compact transformer computes the attention, normalization and feed-forward of "Attention Is All You Need"
+        /// with sinusoidal positions (and mixtures of experts or neuron feed-forward networks); exact attention computed
+        /// either way and dropout, which inference does not use, are fine
+        /// </summary>
+        private static void CheckSupported(Abstractions.Settings.TransformerSettings settings)
+        {
+            var attention = settings.Attention;
+            bool plainAttention = attention == null
+                                  || ((attention.KeyValueHeadsCount == 0 || attention.KeyValueHeadsCount == settings.HeadsCount)
+                                      && attention.PositionEncoding == Abstractions.Enums.PositionEncodingType.Sinusoidal
+                                      && attention.WindowSize == 0 && attention.SparseBlockSize == 0 && attention.LatentDimension == 0
+                                      && attention.Algorithm != Abstractions.Enums.AttentionAlgorithm.Linear);
+            if (!plainAttention)
+                throw new NotSupportedException("Compact transformers support only full multi-head attention with sinusoidal positions, not grouped, latent, " +
+                                                "rotary, ALiBi, relative, windowed, sparse or linear attention");
+            if (settings.Normalization != Abstractions.Enums.NormalizationType.LayerNorm)
+                throw new NotSupportedException("Compact transformers support only layer normalization");
+            if (settings.FeedForwardType == Abstractions.Enums.FeedForwardType.Gated)
+                throw new NotSupportedException("Compact transformers do not support gated feed-forward networks");
         }
 
         private CompactTransformer(WeightPrecision precision, int inputDimension, int modelDimension, int outputDimension, int maxSequenceLength, bool softMax,
@@ -360,8 +383,8 @@ namespace ANN.Net.Compact
 
             public Block(TransformerEncoderBlock block)
             {
-                attentionNormalization = new Norm(block.AttentionNormalization);
-                feedForwardNormalization = new Norm(block.FeedForwardNormalization);
+                attentionNormalization = new Norm((LayerNormalization)block.AttentionNormalization);
+                feedForwardNormalization = new Norm((LayerNormalization)block.FeedForwardNormalization);
                 query = new Projection(block.Attention.QueryProjection);
                 key = new Projection(block.Attention.KeyProjection);
                 value = new Projection(block.Attention.ValueProjection);

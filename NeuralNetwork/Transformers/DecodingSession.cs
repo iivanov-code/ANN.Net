@@ -12,9 +12,11 @@ namespace ANN.Net.Transformers
         private readonly int inputDimension;
         private readonly Func<Quad[], int, Quad[]> step;
 
-        public DecodingSession(int maxLength, int inputDimension, Func<Quad[], int, Quad[]> step)
+        /// <param name="start">Positions already in the caches, such as a prompt propagated at once</param>
+        public DecodingSession(int maxLength, int inputDimension, Func<Quad[], int, Quad[]> step, int start = 0)
         {
             this.MaxLength = maxLength;
+            this.Length = start;
             this.inputDimension = inputDimension;
             this.step = step;
         }
