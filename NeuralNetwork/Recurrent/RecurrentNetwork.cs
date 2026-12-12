@@ -28,12 +28,14 @@ namespace ANN.Net.Recurrent
         private readonly bool forward;
         private readonly bool backward;
         private readonly int directions;
+        private readonly RecurrentAttention attention;
         private readonly RecurrentTensor outputWeights;
         private readonly RecurrentTensor outputBiases;
         private readonly RecurrentTensor[] tensors;
         private float[] topHidden = Array.Empty<float>();
         private int steps;
         private float[][] state;
+        private RecurrentAttention.History history;
         private BatchTrainer<RecurrentNetwork> trainer;
 
         public RecurrentNetwork(RecurrentNetworkSettings settings)
@@ -55,6 +57,12 @@ namespace ANN.Net.Recurrent
                 layers[l].Initialize(settings.InitializationType);
             }
 
+            if (settings.Attention != RecurrentAttentionType.None)
+            {
+                attention = new RecurrentAttention(settings.Attention, Width, settings.AttentionDimension == 0 ? Width : settings.AttentionDimension, causal: !backward,
+                                                   settings.OptimizerType, settings.InitializationType, Optimizers);
+            }
+
             outputWeights = new RecurrentTensor(Width * settings.OutputDimension, settings.OptimizerType, Optimizers, quantizationChannels: settings.OutputDimension);
             outputBiases = new RecurrentTensor(settings.OutputDimension, settings.OptimizerType, Optimizers);
             Span<float> weights = outputWeights.Weights;
@@ -72,6 +80,7 @@ namespace ANN.Net.Recurrent
             (forward, backward, directions) = (master.forward, master.backward, master.directions);
             Optimizers = new List<LearningRateOptimizer>();
             layers = master.layers.Select(x => x.Replicate(context)).ToArray();
+            attention = master.attention?.Replicate(context);
             outputWeights = master.outputWeights.Replicate(context);
             outputBiases = master.outputBiases.Replicate(context);
             tensors = Collect();
@@ -113,6 +122,8 @@ namespace ANN.Net.Recurrent
 
         internal RecurrentTensor OutputWeights => outputWeights;
 
+        internal RecurrentAttention Attention => attention;
+
         internal RecurrentTensor OutputBiases => outputBiases;
 
         internal IReadOnlyList<RecurrentTensor> Tensors => tensors;
@@ -147,6 +158,7 @@ namespace ANN.Net.Recurrent
             ReadOnlySpan<float> hidden = flat;
             for (int level = 0; level < settings.LayersCount; level++) hidden = PropagateLevel(level, hidden, level == 0 ? inputs : Width);
 
+            if (attention != null) hidden = attention.Propagate(hidden, steps);
             if (topHidden.Length < hidden.Length) topHidden = new float[hidden.Length];
             hidden.CopyTo(topHidden);
 
@@ -218,7 +230,8 @@ namespace ANN.Net.Recurrent
                 throw new ArgumentException($"Expected {settings.InputDimension} inputs but found {input.Length}", nameof(input));
 
             state ??= NewState();
-            return Step(input, state);
+            history ??= new RecurrentAttention.History();
+            return Step(input, state, history);
         }
 
         /// <summary>
@@ -234,7 +247,8 @@ namespace ANN.Net.Recurrent
             if (backward) throw new InvalidOperationException("A network that reads sequences backwards cannot decode one position at a time");
 
             float[][] states = NewState();
-            return new Transformers.DecodingSession(MaxSequenceLength, settings.InputDimension, (input, _) => Step(input, states));
+            var seen = new RecurrentAttention.History();
+            return new Transformers.DecodingSession(MaxSequenceLength, settings.InputDimension, (input, _) => Step(input, states, seen));
         }
 
         private float[][] NewState() => layers.Select(x => new float[x.StateSize]).ToArray();
@@ -242,7 +256,7 @@ namespace ANN.Net.Recurrent
         /// <summary>
         /// One step from <paramref name="states"/>, which it replaces with the next ones
         /// </summary>
-        private Quad[] Step(Quad[] input, float[][] states)
+        private Quad[] Step(Quad[] input, float[][] states, RecurrentAttention.History seen)
         {
             ReadOnlySpan<float> x = input.Select(v => (float)v).ToArray();
             for (int l = 0; l < layers.Length; l++)
@@ -254,10 +268,15 @@ namespace ANN.Net.Recurrent
                 x = next.AsSpan(0, layer.HiddenSize);
             }
 
+            if (attention != null) x = attention.Step(x, seen);
             return Output(x);
         }
 
-        public void ResetState() => state = null;
+        public void ResetState()
+        {
+            state = null;
+            history = null;
+        }
 
         private Quad[] Output(ReadOnlySpan<float> hidden)
         {
@@ -289,7 +308,7 @@ namespace ANN.Net.Recurrent
                                deltas, hiddenGradients.AsSpan(t * hiddenSize, hiddenSize));
             }
 
-            float[] gradients = hiddenGradients;
+            float[] gradients = attention == null ? hiddenGradients : attention.Backpropagate(hiddenGradients);
             for (int level = settings.LayersCount - 1; level >= 0; level--)
             {
                 gradients = BackpropagateLevel(level, gradients, level == 0 ? settings.InputDimension : Width);
@@ -388,7 +407,7 @@ namespace ANN.Net.Recurrent
         }
 
         private RecurrentTensor[] Collect() =>
-            layers.SelectMany(x => x.Tensors).Append(outputWeights).Append(outputBiases).ToArray();
+            layers.SelectMany(x => x.Tensors).Concat(attention?.Tensors ?? Enumerable.Empty<RecurrentTensor>()).Append(outputWeights).Append(outputBiases).ToArray();
 
         private static RecurrentLayer CreateLayer(RecurrentNetworkSettings settings, int inputs, ICollection<LearningRateOptimizer> optimizers)
         {
@@ -411,6 +430,7 @@ namespace ANN.Net.Recurrent
             if (!(settings.GradientClipping >= 0) || float.IsInfinity(settings.GradientClipping))
                 throw new ArgumentException("Must be 0 or a positive number", nameof(settings.GradientClipping));
             if (!float.IsFinite(settings.ForgetGateBias)) throw new ArgumentException("Must be a finite number", nameof(settings.ForgetGateBias));
+            if (!Enum.IsDefined(settings.Attention)) throw new ArgumentException("Invalid value", nameof(settings.Attention));
             if (settings.Direction is not (RecurrentDirection.Forward or RecurrentDirection.Backward or RecurrentDirection.Both))
                 throw new ArgumentException("Must be Forward, Backward or Both", nameof(settings.Direction));
         }

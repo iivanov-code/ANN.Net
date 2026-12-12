@@ -7,7 +7,6 @@ namespace ANN.Net.Abstractions.Models
     /// What <c>NetworkTrainer.Fit</c> did: every epoch, the best one and why training ended
     /// </summary>
     public sealed class TrainingResult<TNetwork>
-        where TNetwork : INetwork
     {
         public IReadOnlyList<EpochResult> History { get; init; }
 

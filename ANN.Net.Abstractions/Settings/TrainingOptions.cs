@@ -72,6 +72,13 @@ namespace ANN.Net.Abstractions.Settings
         public bool Accuracy { get; set; }
 
         /// <summary>
+        /// How the learning rate of every optimizer changes, advanced once per weight update (per sample, or per batch).
+        /// The learning rates the optimizers had before training are the starting ones, and they are put back afterwards.
+        /// Null keeps them as they are
+        /// </summary>
+        public LearningRateSchedule Schedule { get; set; }
+
+        /// <summary>
         /// Called after every epoch; returning false stops training
         /// </summary>
         public Func<EpochResult, bool> EpochCompleted { get; set; }

@@ -78,5 +78,16 @@ namespace ANN.Net.Abstractions.Settings
         /// Seed of the initial weights; the same seed builds the same network. Null draws them from a shared random source
         /// </summary>
         public int? Seed { get; set; }
+
+        /// <summary>
+        /// Attention over the hidden states of the last layer (Bahdanau additive or Luong dot or general); the output
+        /// layer then reads the attentional hidden state tanh(Wc [context; h] + bc). None by default
+        /// </summary>
+        public RecurrentAttentionType Attention { get; set; }
+
+        /// <summary>
+        /// Size of the hidden layer of additive attention; 0 uses the width of the last layer
+        /// </summary>
+        public ushort AttentionDimension { get; set; }
     }
 }

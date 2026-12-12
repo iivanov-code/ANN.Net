@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Settings;
 using ANN.Net.Utils;
@@ -133,6 +134,14 @@ namespace ANN.Net.LanguageModels
 
             if (float.IsNaN(settings.Temperature) || settings.Temperature < 0)
                 throw new ArgumentOutOfRangeException(nameof(settings), "Temperature must not be negative");
+            if (!(settings.TopP >= 0 && settings.TopP <= 1)) throw new ArgumentOutOfRangeException(nameof(settings), "TopP must be in [0, 1]");
+            if (!(settings.RepetitionPenalty > 0) || float.IsInfinity(settings.RepetitionPenalty))
+                throw new ArgumentOutOfRangeException(nameof(settings), "RepetitionPenalty must be a positive number");
+            if (!float.IsFinite(settings.FrequencyPenalty) || !float.IsFinite(settings.PresencePenalty))
+                throw new ArgumentOutOfRangeException(nameof(settings), "Penalties must be finite");
+            if (!(settings.LengthPenalty >= 0) || float.IsInfinity(settings.LengthPenalty))
+                throw new ArgumentOutOfRangeException(nameof(settings), "LengthPenalty must not be negative");
+            if (settings.BeamWidth > 1) return this.BeamSearch(prompt, settings);
 
             List<int> sequence = this.StartSequence(prompt);
             List<int> generated = new List<int>(settings.MaxNewTokens);
@@ -159,7 +168,8 @@ namespace ANN.Net.LanguageModels
                     distribution = this.PredictNext(sequence);
                 }
 
-                int next = TokenSampler.Sample(distribution, settings.Temperature, settings.TopK, this.Random);
+                distribution = TokenSampler.Penalize(distribution, sequence, settings.RepetitionPenalty, settings.FrequencyPenalty, settings.PresencePenalty);
+                int next = TokenSampler.Sample(distribution, settings.Temperature, settings.TopK, settings.TopP, this.Random);
 
                 if (settings.StopAtEndToken && this.endToken.HasValue && next == this.endToken.Value)
                 {
@@ -172,6 +182,68 @@ namespace ANN.Net.LanguageModels
 
             return generated.ToArray();
         }
+
+        /// <summary>
+        /// Beam search: every beam proposes its most likely next tokens, the best <see cref="GenerationSettings.BeamWidth"/>
+        /// sequences by log-probability go on, and a beam that produces the end token is finished. The best sequence by
+        /// log-probability / length^<see cref="GenerationSettings.LengthPenalty"/> wins; ties go to the earlier beam
+        /// </summary>
+        private int[] BeamSearch(int[] prompt, GenerationSettings settings)
+        {
+            List<int> start = this.StartSequence(prompt);
+            var beams = new List<Beam> { new Beam(new List<int>(), 0, false) };
+            for (int step = 0; step < settings.MaxNewTokens && beams.Exists(x => !x.Finished); step++)
+            {
+                var candidates = new List<Beam>();
+                foreach (Beam beam in beams)
+                {
+                    if (beam.Finished)
+                    {
+                        candidates.Add(beam);
+                        continue;
+                    }
+
+                    var sequence = new List<int>(start);
+                    sequence.AddRange(beam.Tokens);
+                    Quad[] distribution = TokenSampler.Penalize(this.PredictNext(sequence), sequence, settings.RepetitionPenalty, settings.FrequencyPenalty,
+                                                                settings.PresencePenalty);
+
+                    // the most likely tokens of this beam, lowest id on ties
+                    int[] order = new int[distribution.Length];
+                    for (int i = 0; i < order.Length; i++) order[i] = i;
+                    Array.Sort(order, (a, b) =>
+                    {
+                        int byProbability = ((float)distribution[b]).CompareTo((float)distribution[a]);
+                        return byProbability != 0 ? byProbability : a.CompareTo(b);
+                    });
+
+                    foreach (int token in order.Take(settings.BeamWidth))
+                    {
+                        double score = beam.Score + Math.Log(Math.Max((double)(float)distribution[token], LOG_EPSILON));
+                        bool end = settings.StopAtEndToken && this.endToken.HasValue && token == this.endToken.Value;
+                        var tokens = new List<int>(beam.Tokens);
+                        if (!end) tokens.Add(token);
+                        candidates.Add(new Beam(tokens, score, end));
+                    }
+                }
+
+                // stable: candidates of earlier beams win ties
+                beams = candidates.Select((x, i) => (Beam: x, Index: i))
+                                  .OrderByDescending(x => x.Beam.Score)
+                                  .ThenBy(x => x.Index)
+                                  .Take(settings.BeamWidth)
+                                  .Select(x => x.Beam)
+                                  .ToList();
+            }
+
+            Beam best = beams.Select((x, i) => (Beam: x, Index: i))
+                             .OrderByDescending(x => x.Beam.Score / Math.Pow(Math.Max(1, x.Beam.Tokens.Count + (x.Beam.Finished ? 1 : 0)), settings.LengthPenalty))
+                             .ThenBy(x => x.Index)
+                             .First().Beam;
+            return best.Tokens.ToArray();
+        }
+
+        private sealed record Beam(List<int> Tokens, double Score, bool Finished);
 
         public string Generate(string prompt, GenerationSettings settings)
         {

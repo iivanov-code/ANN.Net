@@ -39,5 +39,10 @@
         /// Whether this epoch has the lowest monitored loss so far
         /// </summary>
         public bool Improved { get; init; }
+
+        /// <summary>
+        /// Factor of the learning rate schedule at the end of the epoch, when there is a schedule
+        /// </summary>
+        public double? LearningRateFactor { get; init; }
     }
 }

@@ -115,7 +115,7 @@ namespace ANN.Net.Optimizers
                 var used = Prepare(samples, options);
                 var losses = new Quad[samples];
                 Run(used, samples, options, (replica, i) => losses[i] = train(replica, i));
-                Apply(used, samples);
+                Apply(used, samples, options);
 
                 Quad total = 0;
                 foreach (Quad loss in losses) total += loss;
@@ -154,7 +154,7 @@ namespace ANN.Net.Optimizers
                     propagate(replica, i);
                     backpropagate(replica, i, gradients[i]);
                 });
-                Apply(used, 1);
+                Apply(used, 1, options);
                 return value;
             }
         }
@@ -166,6 +166,8 @@ namespace ANN.Net.Optimizers
             if (options.ChunkSize < 1) throw new ArgumentOutOfRangeException(nameof(options), options.ChunkSize, "The chunk size must be at least 1");
             if (options.MaxDegreeOfParallelism == 0 || options.MaxDegreeOfParallelism < -1)
                 throw new ArgumentOutOfRangeException(nameof(options), options.MaxDegreeOfParallelism, "Must be -1 or at least 1");
+            if (!(options.MaxGradientNorm >= 0) || float.IsInfinity(options.MaxGradientNorm))
+                throw new ArgumentOutOfRangeException(nameof(options), options.MaxGradientNorm, "Must be 0 or a positive number");
             return options;
         }
 
@@ -206,13 +208,28 @@ namespace ANN.Net.Optimizers
         /// Updates every tensor once with the collected gradients, added up in chunk order and divided by
         /// <paramref name="divisor"/>
         /// </summary>
-        private static void Apply(List<(TReplica Replica, ReplicaContext Context)> used, int divisor)
+        private static void Apply(List<(TReplica Replica, ReplicaContext Context)> used, int divisor, BatchOptions options)
         {
             IReadOnlyList<ReplicaContext> contexts = used.Select(x => x.Context).ToList();
+
+            // clipping by the norm of the mean gradient of every tensor together
+            float scale = 1;
+            if (options.MaxGradientNorm > 0)
+            {
+                double squared = 0;
+                for (int k = 0; k < contexts[0].Links.Count; k++)
+                {
+                    squared += ArrayOptimizer.SquaredAverageNorm(contexts.Select(x => x.Links[k].Collector).ToList(), divisor);
+                }
+
+                double norm = Math.Sqrt(squared);
+                if (norm > options.MaxGradientNorm) scale = (float)(options.MaxGradientNorm / norm);
+            }
+
             for (int k = 0; k < contexts[0].Links.Count; k++)
             {
                 var (master, _, values) = contexts[0].Links[k];
-                master.ApplyAverage(values(), contexts.Select(x => x.Links[k].Collector).ToList(), divisor);
+                master.ApplyAverage(values(), contexts.Select(x => x.Links[k].Collector).ToList(), divisor, scale);
             }
 
             foreach (var finish in contexts[0].Finishers) finish(contexts);

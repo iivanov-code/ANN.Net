@@ -18,5 +18,11 @@
         /// Most threads used at once; -1 uses every processor
         /// </summary>
         public int MaxDegreeOfParallelism { get; set; } = -1;
+
+        /// <summary>
+        /// Largest L2 norm of the mean gradient of all weights of the batch; a larger gradient is scaled down to it
+        /// before the step. 0 for no clipping
+        /// </summary>
+        public float MaxGradientNorm { get; set; }
     }
 }

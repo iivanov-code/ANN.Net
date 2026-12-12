@@ -114,7 +114,7 @@ namespace ANN.Net.Optimizers
         /// Updates <paramref name="values"/> with the mean of the gradients the collectors added up, summed in the order
         /// of the collectors, as one step of this optimizer
         /// </summary>
-        public void ApplyAverage(Span<Quad> values, IReadOnlyList<ArrayOptimizer> collectors, int samples)
+        public void ApplyAverage(Span<Quad> values, IReadOnlyList<ArrayOptimizer> collectors, int samples, float scale = 1)
         {
             // values that no sample of the batch used (an expert no token chose) take no step, exactly as when the
             // samples are trained one at a time
@@ -127,9 +127,31 @@ namespace ANN.Net.Optimizers
 
             Quad divisor = samples;
             for (int i = 0; i < means.Length; i++) means[i] /= divisor;
+            if (scale != 1)
+            {
+                for (int i = 0; i < means.Length; i++) means[i] *= scale;
+            }
 
             Step(values.Slice(0, Length), means, 0);
             Advance();
+        }
+
+        /// <summary>
+        /// Squared L2 norm of the mean of the gradients the collectors added up
+        /// </summary>
+        public static double SquaredAverageNorm(IReadOnlyList<ArrayOptimizer> collectors, int samples)
+        {
+            double sum = 0;
+            int length = collectors[0].Length;
+            for (int i = 0; i < length; i++)
+            {
+                double total = 0;
+                foreach (ArrayOptimizer collector in collectors) total += collector.collected[i];
+                total /= samples;
+                sum += total * total;
+            }
+
+            return sum;
         }
 
         public OptimizerTypes Type { get; }
