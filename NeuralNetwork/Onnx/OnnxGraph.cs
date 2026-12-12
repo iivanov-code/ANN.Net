@@ -28,7 +28,9 @@ namespace ANN.Net.Onnx
         private const int AttributeInt = 2;
         private const int AttributeString = 3;
         private const int AttributeTensor = 4;
+        private const int AttributeFloats = 6;
         private const int AttributeInts = 7;
+        private const int AttributeStrings = 8;
 
         private readonly List<Action<ProtoWriter>> nodes = new List<Action<ProtoWriter>>();
         private readonly List<Action<ProtoWriter>> initializers = new List<Action<ProtoWriter>>();
@@ -162,6 +164,26 @@ namespace ANN.Net.Onnx
         public static Action<ProtoWriter> StringAttribute(string name, string value)
         {
             return w => w.Message(5, a => a.String(1, name).String(4, value).Int64(20, AttributeString));
+        }
+
+        public static Action<ProtoWriter> StringsAttribute(string name, params string[] values)
+        {
+            return w => w.Message(5, a =>
+            {
+                a.String(1, name);
+                foreach (string value in values) a.String(9, value);
+                a.Int64(20, AttributeStrings);
+            });
+        }
+
+        public static Action<ProtoWriter> FloatsAttribute(string name, params float[] values)
+        {
+            return w => w.Message(5, a =>
+            {
+                a.String(1, name);
+                foreach (float value in values) a.Float(7, value);
+                a.Int64(20, AttributeFloats);
+            });
         }
 
         public static Action<ProtoWriter> FloatAttribute(string name, float value)

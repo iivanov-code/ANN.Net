@@ -6,6 +6,7 @@ using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Optimizers;
 using ANN.Net.Abstractions.Settings;
 using ANN.Net.IdentityGenerators;
+using ANN.Net.Matrix;
 using Xunit;
 using G = ANN.Net.Onnx.OnnxGraph;
 
@@ -136,6 +137,164 @@ namespace ANN.Net.Tests.Networks
             Assert.True(last < first / 4, $"loss went from {first} to {last}");
             // the source model is untouched
             Assert.NotEqual(model.PropagateBatch(new[] { Values(30, 6) })[0], network.Propagate(inputs[0]).Select(x => (float)x).ToArray());
+        }
+
+        private static float[] Range(int seed, int count, float scale, float offset = 0) => OnnxRuntimeRunner.Values(seed, count, scale, offset);
+
+        private static string BatchNorm(G graph, string x, int features, int seed, float epsilon) =>
+            graph.Node("BatchNormalization", new[]
+            {
+                x,
+                graph.FloatTensor("scale", Range(seed, features, 0.5f, 1f), features),
+                graph.FloatTensor("bias", Range(seed + 1, features, 0.5f), features),
+                graph.FloatTensor("mean", Range(seed + 2, features, 0.5f), features),
+                graph.FloatTensor("var", Range(seed + 3, features, 0.4f, 0.8f), features)
+            }, G.FloatAttribute("epsilon", epsilon));
+
+        /// <summary>
+        /// Asserts that the network computes what ONNX Runtime computes for the model on samples of the given shape
+        /// </summary>
+        private static MatrixNetwork AssertConverts(byte[] model, params long[] sampleShape)
+        {
+            var network = (MatrixNetwork)OnnxImporter.ToMatrixNetwork(OnnxImporter.Load(model));
+            int size = (int)sampleShape.Aggregate(1L, (a, b) => a * b);
+            float[][] samples = Samples(40, 5, size);
+            float[][] expected = OnnxRuntimeRunner.RunBatch(model, samples, sampleShape);
+            for (int s = 0; s < samples.Length; s++)
+            {
+                float[] actual = network.Propagate(samples[s].Select(x => (Quad)x).ToArray()).Select(x => (float)x).ToArray();
+                OnnxExportTests.AssertClose(new[] { expected[s] }, new[] { actual }, $"sample {s}", 1e-5f);
+            }
+
+            return network;
+        }
+
+        /// <summary>
+        /// x.view(x.size(0), -1) → Linear → BatchNorm1d → ReLU → Linear → BatchNorm1d → Hardsigmoid → Linear → Softmax:
+        /// the batch normalizations fold into the layers before them
+        /// </summary>
+        [Fact]
+        public void BatchNormalizationAndViewOfTheBatchSize_Convert()
+        {
+            var g = new G();
+            string size = g.Node("Gather", new[] { g.Node("Shape", new[] { "input" }), g.Int64Tensor("zero", new long[] { 0 }) }, G.IntAttribute("axis", 0));
+            string shape = g.Node("Concat", new[] { g.Node("Unsqueeze", new[] { size, g.Int64Tensor("axes", new long[] { 0 }, 1) }), g.Int64Tensor("rest", new long[] { -1 }, 1) },
+                                  G.IntAttribute("axis", 0));
+            string x = g.Node("Reshape", new[] { "input", shape });
+            x = g.Node("Gemm", new[] { x, g.FloatTensor("w1", Range(1, 5 * 6, 0.6f), 5, 6), g.FloatTensor("b1", Range(2, 5, 0.3f), 5) }, G.IntAttribute("transB", 1));
+            x = g.Node("Relu", new[] { BatchNorm(g, x, 5, 3, 1e-3f) });
+            x = g.Node("Gemm", new[] { x, g.FloatTensor("w2", Range(7, 4 * 5, 0.6f), 4, 5) }, G.IntAttribute("transB", 1));
+            x = g.Node("HardSigmoid", new[] { BatchNorm(g, x, 4, 8, 1e-5f) }, G.Attributes(G.FloatAttribute("alpha", 1f / 6), G.FloatAttribute("beta", 0.5f)));
+            x = g.Node("Add", new[] { g.Node("MatMul", new[] { x, g.FloatTensor("w3", Range(12, 4 * 3, 0.6f), 4, 3) }), g.FloatTensor("b3", Range(13, 3, 0.3f), 3) });
+            x = g.Node("Softmax", new[] { x }, G.IntAttribute("axis", -1));
+            byte[] model = g.ToModel(new[] { ("input", FLOAT, new long[] { -1, 2, 3 }) }, new[] { (x, FLOAT) }, 13);
+
+            MatrixNetwork network = AssertConverts(model, 2, 3);
+
+            Assert.Equal((6 * 5) + 5 + (5 * 4) + 4 + (4 * 3) + 3, network.ParameterCount);
+            Assert.Equal(new[] { ActivationTypes.RELU, ActivationTypes.HardSigmoid, ActivationTypes.Identity }, network.Layers.Select(l => l.Activation));
+        }
+
+        [Theory]
+        [InlineData("squeeze")]
+        [InlineData("reshape")]
+        public void FlatteningReshapes_Convert(string kind)
+        {
+            var g = new G();
+            string x = kind == "squeeze"
+                ? g.Node("Squeeze", new[] { "input", g.Int64Tensor("axes", new long[] { 1 }, 1) })
+                : g.Node("Reshape", new[] { "input", g.Int64Tensor("shape", new long[] { -1, 6 }, 2) });
+            x = g.Node("Gemm", new[] { x, g.FloatTensor("w", Range(1, 6 * 3, 0.6f), 6, 3) });
+            x = g.Node("Reshape", new[] { x, g.Int64Tensor("shape", new long[] { 0, -1 }, 2) });
+            byte[] model = g.ToModel(new[] { ("input", FLOAT, new long[] { -1, 1, 6 }) }, new[] { (x, FLOAT) }, 13);
+
+            AssertConverts(model, 1, 6);
+        }
+
+        /// <summary>
+        /// The activations a single ONNX node or a small elementwise graph computes, as PyTorch exports nn.SiLU,
+        /// nn.GELU(approximate="tanh"), nn.Hardsigmoid, nn.PReLU, nn.Softshrink and nn.Tanhshrink
+        /// </summary>
+        [Theory]
+        [InlineData("HardSigmoid", ActivationTypes.HardSigmoid)]
+        [InlineData("Gelu", ActivationTypes.GELU)]
+        [InlineData("PRelu", ActivationTypes.ParametricRELU)]
+        [InlineData("Shrink", ActivationTypes.SoftShrink)]
+        [InlineData("HardShrink", ActivationTypes.HardShrink)]
+        [InlineData("SiLU", ActivationTypes.SWISH)]
+        [InlineData("Tanhshrink", ActivationTypes.TanHShrink)]
+        [InlineData("GeluTanhGraph", ActivationTypes.GELU)]
+        public void MoreActivations_Convert(string kind, ActivationTypes expected)
+        {
+            var g = new G();
+            string x = g.Node("Gemm", new[] { "input", g.FloatTensor("w", Range(1, 4 * 3, 1.5f), 4, 3), g.FloatTensor("b", Range(2, 3, 0.5f), 3) });
+            x = kind switch
+            {
+                "HardSigmoid" => g.Node("HardSigmoid", new[] { x }, G.Attributes(G.FloatAttribute("alpha", 1f / 6), G.FloatAttribute("beta", 0.5f))),
+                "Gelu" => g.Node("Gelu", new[] { x }, G.StringAttribute("approximate", "tanh")),
+                "PRelu" => g.Node("PRelu", new[] { x, g.FloatTensor("slope", new[] { 0.25f }, 1) }),
+                "Shrink" => g.Node("Shrink", new[] { x }, G.Attributes(G.FloatAttribute("lambd", 0.5f), G.FloatAttribute("bias", 0.5f))),
+                "HardShrink" => g.Node("Shrink", new[] { x }, G.FloatAttribute("lambd", 0.5f)),
+                "SiLU" => g.Node("Mul", new[] { x, g.Node("Sigmoid", new[] { x }) }),
+                "Tanhshrink" => g.Node("Sub", new[] { x, g.Node("Tanh", new[] { x }) }),
+                _ => GeluTanh(g, x)
+            };
+
+            byte[] model = g.ToModel(new[] { ("input", FLOAT, new long[] { -1, 4 }) }, new[] { (x, FLOAT) }, 20);
+            MatrixNetwork network = AssertConverts(model, 4);
+
+            Assert.Equal(expected, network.Layers.Single().Activation);
+        }
+
+        /// <summary>
+        /// 0.5 x (1 + tanh(sqrt(2 / π) (x + 0.044715 x³))), as exporters before opset 20 write GELU with the tanh approximation
+        /// </summary>
+        private static string GeluTanh(G g, string x)
+        {
+            string Scalar(float value) => g.FloatTensor("c", new[] { value });
+            string cube = g.Node("Mul", new[] { g.Node("Pow", new[] { x, Scalar(3) }), Scalar(0.044715f) });
+            string inner = g.Node("Mul", new[] { g.Node("Add", new[] { x, cube }), Scalar(MathF.Sqrt(2 / MathF.PI)) });
+            string half = g.Node("Mul", new[] { x, Scalar(0.5f) });
+            return g.Node("Mul", new[] { half, g.Node("Add", new[] { g.Node("Tanh", new[] { inner }), Scalar(1) }) });
+        }
+
+        public static IEnumerable<object[]> UnconvertibleWithReason()
+        {
+            static object[] Case(string label, string expected, Func<G, string> build, long[] shape = null, long opset = 13)
+            {
+                var graph = new G();
+                string output = build(graph);
+                return new object[] { label, expected, graph.ToModel(new[] { ("x", FLOAT, shape ?? new long[] { -1, 4 }) }, new[] { (output, FLOAT) }, opset) };
+            }
+
+            static string Gemm(G g, string x) => g.Node("Gemm", new[] { x, g.FloatTensor("w", Values(1, 4 * 3), 4, 3) });
+
+            yield return Case("batch normalization after the activation", "before its activation", g => BatchNorm(g, g.Node("Relu", new[] { Gemm(g, "x") }), 3, 1, 1e-5f));
+            yield return Case("batch normalization in training mode", "inference", g =>
+                g.Node("BatchNormalization", new[]
+                {
+                    Gemm(g, "x"), g.FloatTensor("s", Values(1, 3), 3), g.FloatTensor("b", Values(2, 3), 3), g.FloatTensor("m", Values(3, 3), 3), g.FloatTensor("v", Range(4, 3, 0.2f, 1f), 3)
+                }, G.IntAttribute("training_mode", 1)), opset: 15);
+            yield return Case("reshape of the batch", "flattening", g => g.Node("Reshape", new[] { Gemm(g, "x"), g.Int64Tensor("s", new long[] { 1, -1 }, 2) }));
+            yield return Case("reshape to more axes", "flattening", g => g.Node("Reshape", new[] { "x", g.Int64Tensor("s", new long[] { -1, 2, 2 }, 3) }));
+            yield return Case("squeeze of the batch", "after the batch", g => Gemm(g, g.Node("Squeeze", new[] { "x", g.Int64Tensor("a", new long[] { 0 }, 1) })), new long[] { 1, 4 });
+            yield return Case("exact GELU", "tanh approximation", g => g.Node("Gelu", new[] { Gemm(g, "x") }), opset: 20);
+            yield return Case("other hard sigmoid", "alpha", g => g.Node("HardSigmoid", new[] { Gemm(g, "x") }));
+            yield return Case("elementwise function that is no activation", "no activation", g =>
+            {
+                string y = Gemm(g, "x");
+                return g.Node("Mul", new[] { y, g.Node("Mul", new[] { y, y }) });
+            });
+            yield return Case("convolution", "not part", g => g.Node("Conv", new[] { "x", g.FloatTensor("k", Values(1, 8), 2, 1, 2, 2) }), new long[] { 1, 1, 3, 3 });
+        }
+
+        [Theory]
+        [MemberData(nameof(UnconvertibleWithReason))]
+        public void OtherGraphs_AreRejectedWithTheReason(string label, string expected, byte[] model)
+        {
+            OnnxModel loaded = OnnxImporter.Load(model);
+            var exception = Assert.Throws<NotSupportedException>(() => OnnxImporter.ToMatrixNetwork(loaded));
+            Assert.True(exception.Message.Contains(expected, StringComparison.OrdinalIgnoreCase), $"{label}: {exception.Message}");
         }
 
         public static IEnumerable<object[]> Unconvertible()
