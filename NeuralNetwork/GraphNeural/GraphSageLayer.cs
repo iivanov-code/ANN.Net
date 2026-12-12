@@ -31,6 +31,11 @@ namespace ANN.Net.GraphNeural
 
         public IGraphLayer Replicate(ReplicaContext context) => new GraphSageLayer(this, context);
 
+        /// <summary>
+        /// W of [2 inputs, outputs]: the rows of the node's own features, then those of its neighbours' mean
+        /// </summary>
+        public LinearProjection Projection => this.projection;
+
         public Quad[][] Propagate(GraphStructure graph, Quad[][] inputs)
         {
             this.lastGraph = graph;

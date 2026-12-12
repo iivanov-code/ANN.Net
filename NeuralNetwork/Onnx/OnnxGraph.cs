@@ -238,6 +238,54 @@ namespace ANN.Net.Onnx
             return model.ToArray();
         }
 
+        /// <summary>
+        /// Encodes the model with float inputs and outputs whose dimensions are fixed sizes or named open sizes, for
+        /// operator set <paramref name="opset"/>
+        /// </summary>
+        public byte[] ToModel(string graphName, IEnumerable<(string Name, OnnxDimension[] Dims)> inputs, IEnumerable<(string Name, OnnxDimension[] Dims)> outputs,
+                              long opset, string docString)
+        {
+            var model = new ProtoWriter();
+            model.Int64(1, opset >= 19 ? 9 : opset >= 15 ? 8 : IrVersion)
+                 .String(2, "ANN.Net")
+                 .String(3, typeof(OnnxGraph).Assembly.GetName().Version?.ToString() ?? "1.0")
+                 .Message(7, graph =>
+                 {
+                     foreach (var node in nodes) graph.Message(1, node);
+                     graph.String(2, graphName);
+                     foreach (var initializer in initializers) graph.Message(5, initializer);
+                     if (!string.IsNullOrEmpty(docString)) graph.String(10, docString);
+                     foreach (var (name, dims) in inputs) graph.Message(11, v => WriteValueInfo(v, name, dims));
+                     foreach (var (name, dims) in outputs) graph.Message(12, v => WriteValueInfo(v, name, dims));
+                 })
+                 .Message(8, set => set.String(1, string.Empty).Int64(2, opset));
+
+            return model.ToArray();
+        }
+
+        /// <summary>
+        /// A float scalar constant
+        /// </summary>
+        public string Scalar(float value) => FloatTensor("constant", new[] { value });
+
+        /// <summary>
+        /// A one-dimensional int64 constant, such as the axes of Squeeze, Unsqueeze and ReduceSum or a shape
+        /// </summary>
+        public string Int64s(string prefix, params long[] values) => Int64Tensor(prefix, values, values.Length);
+
+        private static void WriteValueInfo(ProtoWriter w, string name, OnnxDimension[] dims)
+        {
+            w.String(1, name);
+            w.Message(2, type => type.Message(1, tensor =>
+            {
+                tensor.Int64(1, FloatType);
+                tensor.Message(2, shape =>
+                {
+                    foreach (OnnxDimension dim in dims) shape.Message(1, d => _ = dim.Symbol != null ? d.String(2, dim.Symbol) : d.Int64(1, dim.Size));
+                });
+            }));
+        }
+
         private static void WriteTensor(ProtoWriter w, string name, int dataType, byte[] rawData, params long[] dims)
         {
             foreach (long dim in dims) w.Int64(1, dim);
@@ -259,5 +307,16 @@ namespace ANN.Net.Onnx
                 });
             }));
         }
+    }
+
+    /// <summary>
+    /// A dimension of a model input or output: a fixed size, or an open size with a name (such as "batch"), so that
+    /// dimensions with the same name are known to be equal
+    /// </summary>
+    internal readonly record struct OnnxDimension(long Size, string Symbol)
+    {
+        public static OnnxDimension Fixed(long size) => new OnnxDimension(size, null);
+
+        public static OnnxDimension Open(string name) => new OnnxDimension(-1, name);
     }
 }

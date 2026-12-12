@@ -83,6 +83,39 @@ namespace ANN.Net.Recurrent
         public IEnumerable<RecurrentTensor> Tensors =>
             new[] { queryWeights, keyWeights, keyBiases, scoreVector, combinationWeights, combinationBiases }.Where(x => x != null);
 
+        public RecurrentAttentionType Type => type;
+
+        /// <summary>
+        /// Size of the keys and queries of additive attention; the width of the hidden states otherwise
+        /// </summary>
+        public int Dimension => dimension;
+
+        /// <summary>
+        /// Whether every step attends only to itself and the steps before it
+        /// </summary>
+        public bool Causal => causal;
+
+        /// <summary>
+        /// [width, dimension] of additive attention; null otherwise
+        /// </summary>
+        public RecurrentTensor QueryWeights => queryWeights;
+
+        /// <summary>
+        /// [width, dimension] of additive and [width, width] of general attention; null for dot attention
+        /// </summary>
+        public RecurrentTensor KeyWeights => keyWeights;
+
+        public RecurrentTensor KeyBiases => keyBiases;
+
+        public RecurrentTensor ScoreVector => scoreVector;
+
+        /// <summary>
+        /// Wc of [2 width, width]: the rows of the context, then those of the hidden state
+        /// </summary>
+        public RecurrentTensor CombinationWeights => combinationWeights;
+
+        public RecurrentTensor CombinationBiases => combinationBiases;
+
         /// <summary>
         /// Attention weights of the last propagation, [step][attended step]
         /// </summary>

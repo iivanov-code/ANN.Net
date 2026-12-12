@@ -74,6 +74,10 @@ namespace ANN.Net.GraphNeural
 
         internal GraphNeuralNetworkSettings Settings => this.settings;
 
+        internal IReadOnlyList<IGraphLayer> Layers => this.layers;
+
+        internal LinearProjection OutputProjection => this.outputProjection;
+
         /// <summary>
         /// Every trainable tensor and dropout, in a fixed order; see <see cref="ReplicaContext.ForEnumeration"/>
         /// </summary>
