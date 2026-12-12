@@ -29,6 +29,8 @@ namespace ANN.Net.GraphNeural
 
         public IGraphLayer Replicate(ReplicaContext context) => new GraphConvolutionLayer(this, context);
 
+        public LinearProjection Projection => this.projection;
+
         public Quad[][] Propagate(GraphStructure graph, Quad[][] inputs)
         {
             this.lastGraph = graph;

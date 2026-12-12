@@ -62,6 +62,24 @@ namespace ANN.Net.GraphNeural
 
         public IGraphLayer Replicate(ReplicaContext context) => new GraphAttentionLayer(this, context);
 
+        public LinearProjection Projection => this.projection;
+
+        public int HeadsCount => this.headsCount;
+
+        public int HeadDimension => this.headDimension;
+
+        /// <summary>
+        /// aₖ of every head one after the other, applied to the neighbour (source) of a message
+        /// </summary>
+        public IReadOnlyList<Quad> SourceWeights => this.sourceWeights;
+
+        /// <summary>
+        /// a'ₖ of every head one after the other, applied to the node that receives the message
+        /// </summary>
+        public IReadOnlyList<Quad> TargetWeights => this.targetWeights;
+
+        public static float NegativeSlope => NEGATIVE_SLOPE;
+
         public Quad[][] Propagate(GraphStructure graph, Quad[][] inputs)
         {
             int count = graph.NodeCount;

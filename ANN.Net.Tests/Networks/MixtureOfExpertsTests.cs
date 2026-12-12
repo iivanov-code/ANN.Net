@@ -338,7 +338,8 @@ namespace ANN.Net.Tests.Networks
             }));
             Assert.Throws<ArgumentOutOfRangeException>(() => Mixture(2, 1, -1));
             Assert.Throws<NotSupportedException>(() => NetworkCompactor.Compact(Mixture(2, 1, 0)));
-            Assert.Throws<NotSupportedException>(() => OnnxExporter.Export(Mixture(2, 1, 0)));
+            // ONNX export works; OnnxNestedExportTests compares the exported models with the network
+            Assert.NotEmpty(OnnxExporter.Export(Mixture(2, 1, 0)));
             Assert.Throws<InvalidOperationException>(() => Mixture(2, 1, 0).BackpropagateGradient(new Quad[] { 1 }));
         }
     }

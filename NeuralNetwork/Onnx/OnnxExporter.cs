@@ -28,6 +28,12 @@ namespace ANN.Net
         public string GraphName { get; set; } = "ann_net";
 
         /// <summary>
+        /// Name of the second input of a graph neural network: the float adjacency matrix [nodes, nodes]; see
+        /// <see cref="OnnxExporter.ExportGraphNeural(IGraphNeuralNetwork, OnnxExportOptions)"/>
+        /// </summary>
+        public string AdjacencyName { get; set; } = "adjacency";
+
+        /// <summary>
         /// Number format of the weight matrices in the file: float16 weights are cast to float, int8 weights are
         /// dequantized with one scale per neuron or filter. Graph and layered networks then compute what the compact
         /// network of the same precision computes; convolutional networks quantize the weights before batch
@@ -40,10 +46,13 @@ namespace ANN.Net
     /// Exports networks to ONNX (opset 13), so they can run in ONNX Runtime and other ONNX tools.
     /// The exported model computes the same values as <see cref="INetwork.Propagate"/>, including input
     /// normalization and the output soft-max of the network. Supports the networks of <c>NetworkFactory.BuildFFN</c>
-    /// and <c>NetworkFactory.BuildGraph</c> without recurrent connections, and of <c>NetworkFactory.BuildConvolutional</c>. Training settings (optimizers, learning
+    /// and <c>NetworkFactory.BuildGraph</c> without recurrent connections, of <c>NetworkFactory.BuildConvolutional</c>, and nested networks and
+    /// mixtures of experts whose node, gate and expert networks are among these (inlined in one graph). Recurrent and graph neural networks
+    /// have entry points of their own: <see cref="ExportRecurrent(IRecurrentNetwork, OnnxExportOptions)"/> and
+    /// <see cref="ExportGraphNeural(IGraphNeuralNetwork, OnnxExportOptions)"/>. Training settings (optimizers, learning
     /// rates, loss) are not part of ONNX; use <see cref="NetworkSerializer"/> to save a network for further training
     /// </summary>
-    public static class OnnxExporter
+    public static partial class OnnxExporter
     {
         public const string FileExtension = "onnx";
 
@@ -74,11 +83,8 @@ namespace ANN.Net
             if (network is Convolutional.ConvolutionalNetwork convolutional)
                 return new ConvolutionalOnnxBuilder(convolutional, options).Build();
 
-            if (network is Nested.NestedNetwork)
-                throw new NotSupportedException("Nested networks cannot be exported to ONNX yet");
-
-            if (network is Experts.MixtureOfExpertsNetwork)
-                throw new NotSupportedException("Mixtures of experts cannot be exported to ONNX yet");
+            if (network is Nested.NestedNetwork or Experts.MixtureOfExpertsNetwork)
+                return OnnxVectorNetworks.Build((IVectorNetwork)network, options);
 
             if (network is Boltzmann.RestrictedBoltzmannMachine)
                 throw new NotSupportedException("Boltzmann machines cannot be exported to ONNX");
@@ -100,23 +106,43 @@ namespace ANN.Net
         /// ONNX operators of a <see cref="GraphPlan"/>: every level gathers the columns of its groups, multiplies them by
         /// the group weights, adds the biases, activates and appends the results to the [batch, columns] tensor
         /// </summary>
-        private sealed class Builder
+        internal sealed class Builder
         {
             private readonly GraphPlan plan;
             private readonly string description;
             private readonly OnnxExportOptions options;
-            private readonly OnnxGraph graph = new OnnxGraph();
+            private readonly OnnxGraph graph;
+            private string input;
             private string zeroColumn;
 
             public Builder(GraphPlan plan, string description, OnnxExportOptions options)
+                : this(plan, options, new OnnxGraph())
+            {
+                this.description = description;
+            }
+
+            /// <summary>
+            /// A builder that adds the operators of the network to <paramref name="graph"/>, for a network inside another one
+            /// </summary>
+            public Builder(GraphPlan plan, OnnxExportOptions options, OnnxGraph graph)
             {
                 this.plan = plan;
-                this.description = description;
                 this.options = options;
+                this.graph = graph;
             }
 
             public byte[] Build()
             {
+                graph.Node("Identity", new[] { Emit(options.InputName) }, output: options.OutputName);
+                return graph.ToModel(options.GraphName, options.InputName, plan.InputCount, options.OutputName, plan.OutputColumns.Length, description);
+            }
+
+            /// <summary>
+            /// Adds the operators that compute the network's [batch, outputs] from <paramref name="value"/>, its [batch, inputs]; returns the outputs
+            /// </summary>
+            public string Emit(string value)
+            {
+                input = value;
                 string values = Inputs();
 
                 foreach (IReadOnlyList<GraphPlan.NeuronGroup> level in plan.Levels)
@@ -130,9 +156,7 @@ namespace ANN.Net
                     values = Concat(parts);
                 }
 
-                Outputs(values);
-
-                return graph.ToModel(options.GraphName, options.InputName, plan.InputCount, options.OutputName, plan.OutputColumns.Length, description);
+                return Outputs(values);
             }
 
             /// <summary>
@@ -140,7 +164,7 @@ namespace ANN.Net
             /// </summary>
             private string Inputs()
             {
-                string x = options.InputName;
+                string x = input;
 
                 if (plan.InputMinimum != null)
                 {
@@ -153,7 +177,7 @@ namespace ANN.Net
                 return Concat(plan.InputGroups.Select(g => OnnxActivations.Apply(graph, Gather(x, g.Positions), g.Activation)).ToList());
             }
 
-            private void Outputs(string values)
+            private string Outputs(string values)
             {
                 int[] columns = plan.OutputColumns;
                 if (columns.Contains(-1))
@@ -176,7 +200,7 @@ namespace ANN.Net
                     output = graph.Node("Div", new[] { output, sum });
                 }
 
-                graph.Node("Identity", new[] { output }, output: options.OutputName);
+                return output;
             }
 
             private string WeightedSum(string values, GraphPlan.NeuronGroup group)
@@ -210,7 +234,7 @@ namespace ANN.Net
             {
                 if (zeroColumn != null) return zeroColumn;
 
-                string shape = graph.Node("Shape", new[] { options.InputName });
+                string shape = graph.Node("Shape", new[] { input });
                 string batch = graph.Node("Gather", new[] { shape, graph.Int64Tensor("batch_index", new[] { 0L }, 1) }, OnnxGraph.IntAttribute("axis", 0));
                 string columnShape = graph.Node("Concat", new[] { batch, graph.Int64Tensor("one", new[] { 1L }, 1) }, OnnxGraph.IntAttribute("axis", 0));
                 zeroColumn = graph.Node("ConstantOfShape", new[] { columnShape }, OnnxGraph.FloatTensorAttribute("value", 0f));

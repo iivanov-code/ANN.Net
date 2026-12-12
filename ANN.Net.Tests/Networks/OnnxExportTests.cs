@@ -53,6 +53,74 @@ namespace ANN.Net.Tests.Networks
         }
 
         /// <summary>
+        /// Runs a model with any number of float inputs of any shape in ONNX Runtime and returns its first output
+        /// </summary>
+        internal static OnnxTensor RunSession(byte[] model, IReadOnlyDictionary<string, OnnxTensor> inputs, bool optimize = true)
+        {
+            using var sessionOptions = new SessionOptions();
+            if (!optimize) sessionOptions.GraphOptimizationLevel = GraphOptimizationLevel.ORT_DISABLE_ALL;
+            using var session = new InferenceSession(model, sessionOptions);
+            string[] names = inputs.Keys.ToArray();
+            var values = names.Select(x => OrtValue.CreateTensorValueFromMemory(inputs[x].Data, inputs[x].Shape.Select(d => (long)d).ToArray())).ToArray();
+            try
+            {
+                using var runOptions = new RunOptions();
+                using var results = session.Run(runOptions, names, values, session.OutputNames);
+                int[] shape = results[0].GetTensorTypeAndShape().Shape.Select(d => (int)d).ToArray();
+                return new OnnxTensor(results[0].GetTensorDataAsSpan<float>().ToArray(), shape);
+            }
+            finally
+            {
+                foreach (OrtValue value in values) value.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Operators the ANN.Net interpreter may not run yet; a model that needs one it lacks is only run in ONNX Runtime
+        /// </summary>
+        private static readonly string[] PendingOperators = { "LSTM", "GRU", "RNN" };
+
+        /// <summary>
+        /// Runs a model with several inputs in ONNX Runtime, with and without its graph optimizations, and in the ANN.Net
+        /// interpreter when it has every operator of the model; all must agree. Returns what ONNX Runtime gives
+        /// </summary>
+        internal static OnnxTensor RunModel(byte[] model, IReadOnlyDictionary<string, OnnxTensor> inputs)
+        {
+            OnnxTensor result = RunSession(model, inputs);
+            OnnxTensor plain = RunSession(model, inputs, optimize: false);
+            Assert.Equal(result.Shape, plain.Shape);
+            AssertClose(plain.Data, result.Data, "ONNX Runtime with optimizations");
+
+            OnnxModel imported;
+            try
+            {
+                imported = OnnxImporter.Load(model);
+            }
+            catch (NotSupportedException exception) when (PendingOperators.Any(x => !Onnx.OnnxOperators.IsSupported(x) && exception.Message.Contains(x, StringComparison.Ordinal)))
+            {
+                return result;
+            }
+
+            OnnxTensor interpreted = imported.Run(inputs).Values.First();
+            Assert.Equal(result.Shape, interpreted.Shape);
+            AssertClose(plain.Data, interpreted.Data, "the imported model");
+            return result;
+        }
+
+        /// <summary>
+        /// Equal up to float rounding, relative to the larger of 1 and the value
+        /// </summary>
+        internal static void AssertClose(float[] expected, float[] actual, string what, float tolerance = 1e-5f)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.True(Math.Abs(expected[i] - actual[i]) <= tolerance * Math.Max(1f, Math.Abs(expected[i])),
+                            $"Value {i}: expected {expected[i]}, {what} gave {actual[i]}");
+            }
+        }
+
+        /// <summary>
         /// Equal up to float rounding, relative to the largest value of every sample
         /// </summary>
         internal static void AssertClose(float[][] expected, float[][] actual, string what, float tolerance = 1e-4f)

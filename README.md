@@ -782,6 +782,21 @@ session = ort.InferenceSession("my-network.onnx")
 outputs = session.run(None, {"input": np.array([[0.5, -1.0]], dtype=np.float32)})[0]
 ```
 
+Nested networks and mixtures of experts export the same way: the networks of their nodes, gate and experts are
+inlined in one graph (a variational autoencoder's sampler gives its mean, as `Reconstruct` does; top-k routing is
+an exact rank construction with the lower index winning a tie). Recurrent and graph neural networks have their own
+entry points:
+
+```csharp
+OnnxExporter.ExportRecurrent(recurrent, path);      // input [batch, sequence, inputs], output [batch, sequence, outputs]
+OnnxExporter.ExportGraphNeural(gnn, path);          // inputs "input" [nodes, features] and "adjacency" [nodes, nodes]
+OnnxTensor adjacency = OnnxExporter.GraphAdjacency(graph);   // 1 at [from, to] (both ways unless directed), as the network sees the edges
+```
+
+LSTM (with peepholes), GRU and RNN levels become the ONNX `LSTM`, `GRU` and `RNN` operators (forward, reverse or
+bidirectional); recurrent attention, graph layers and readouts become primitive operators. The output of a graph
+neural network is [nodes, outputs], or [1, outputs] for a pooling readout.
+
 ## ONNX import
 
 `OnnxImporter` loads ONNX models, such as those exported from PyTorch, Keras/TensorFlow or

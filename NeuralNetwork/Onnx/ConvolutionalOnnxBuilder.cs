@@ -15,18 +15,37 @@ namespace ANN.Net.Onnx
     {
         private readonly ConvolutionalNetwork network;
         private readonly OnnxExportOptions options;
-        private readonly OnnxGraph graph = new OnnxGraph();
+        private readonly OnnxGraph graph;
 
         public ConvolutionalOnnxBuilder(ConvolutionalNetwork network, OnnxExportOptions options)
+            : this(network, options, new OnnxGraph())
+        {
+        }
+
+        /// <summary>
+        /// A builder that adds the operators of the network to <paramref name="graph"/>, for a network inside another one
+        /// </summary>
+        public ConvolutionalOnnxBuilder(ConvolutionalNetwork network, OnnxExportOptions options, OnnxGraph graph)
         {
             this.network = network;
             this.options = options;
+            this.graph = graph;
         }
 
         public byte[] Build()
         {
             int inputSize = network.InputChannels * network.InputHeight * network.InputWidth;
-            string value = options.InputName;
+            graph.Node("Identity", new[] { Emit(options.InputName) }, output: options.OutputName);
+            return graph.ToModel(options.GraphName, options.InputName, inputSize, options.OutputName, network.OutputDimension,
+                                 "Exported from an ANN.Net convolutional network");
+        }
+
+        /// <summary>
+        /// Adds the operators that compute the network's [batch, outputs] from <paramref name="value"/>, its flat
+        /// [batch, inputs]; returns the outputs
+        /// </summary>
+        public string Emit(string value)
+        {
             bool flat = true;
 
             foreach (IConvolutionalLayer layer in network.Layers)
@@ -45,9 +64,7 @@ namespace ANN.Net.Onnx
                 value = graph.Node("Softmax", new[] { value }, OnnxGraph.IntAttribute("axis", 1));
             }
 
-            graph.Node("Identity", new[] { value }, output: options.OutputName);
-            return graph.ToModel(options.GraphName, options.InputName, inputSize, options.OutputName, network.OutputDimension,
-                                 "Exported from an ANN.Net convolutional network");
+            return value;
         }
 
         /// <summary>
