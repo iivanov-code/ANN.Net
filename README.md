@@ -82,8 +82,10 @@ computes what the trained network computes. `Disable(optimizers, keepQuantized: 
 master copies instead, and calling `Enable` with another format rounds the same master copies again. It works
 for matrix, convolutional, transformer, encoder-decoder, recurrent and graph neural networks and Word2Vec;
 neuron-graph networks can be converted with `NetworkFactory.ToMatrix` first. Batch training is unchanged and
-still gives the same result on any number of threads. The master copies are not saved with the network: a saved
-network holds the rounded weights it computes with, and training continues from them after `Enable` again.
+still gives the same result on any number of threads. A saved network holds the rounded weights it computes with.
+Saved with `new SaveOptions { OptimizerState = true }`, the file also holds the format and the 32-bit master copies,
+so the loaded network is still in quantization-aware training and goes on exactly as if it had not stopped; saved
+without, training continues from the rounded weights after `Enable` again.
 
 ### Speed
 
@@ -224,11 +226,87 @@ foreach (EpochResult epoch in result.History) Console.WriteLine($"{epoch.Epoch}:
   it. Set `KeepBestNetwork = false` to skip the copies.
 - **Batches** of more than one sample use `TrainBatch` and need a matrix or convolutional network; other networks train
   sample by sample.
+- **Learning rate schedules**: `Schedule` sets every optimizer's learning rate before each update to its starting rate
+  times the schedule's factor, and puts the starting rates back at the end. `EpochResult.LearningRateFactor` records
+  the factor after every epoch.
+- **Gradient clipping**: `BatchOptions = new BatchOptions { MaxGradientNorm = 1 }` scales the mean gradient of every
+  batch down to at most that global L2 norm (all tensors together). It applies to every `TrainBatch`, so with
+  clipping even a batch size of 1 trains through `TrainBatch`.
 - **Stopping** also happens when the training loss is not a finite number (`Diverged`) or when the `EpochCompleted`
   callback returns false (`Cancelled`).
 
 `INetwork.Loss(targets)` gives the loss of the last propagation, as `Backpropagate` would return it, without
 training. It is implemented by the neuron, graph, KAN, matrix, convolutional, nested and mixture-of-experts networks.
+
+### Learning rate schedules
+
+| `LearningRateSchedule` | Factor at update t |
+|---|---|
+| `Constant()` | 1 |
+| `StepDecay(stepSize, gamma)` | gamma^⌊t / stepSize⌋ |
+| `Exponential(gamma)` | gamma^t |
+| `Linear(totalSteps, endFactor)` | from 1 to endFactor over totalSteps, then endFactor |
+| `Cosine(totalSteps, minimumFactor)` | cosine annealing from 1 to minimumFactor, then minimumFactor |
+| `CosineWithRestarts(cycleSteps, minimumFactor, cycleMultiplier)` | cosine annealing that restarts (SGDR), each cycle cycleMultiplier times longer |
+| `Triangular(halfCycle, minimumFactor)` | cyclical: from minimumFactor up to 1 and back every 2 halfCycle updates |
+| `InverseSquareRoot(warmupSteps)` | min((t + 1) / warmupSteps, sqrt(warmupSteps / (t + 1))), as in "Attention Is All You Need" |
+| `schedule.WithWarmup(warmupSteps, startFactor)` | linear warmup from startFactor, then the schedule from its first update |
+
+```csharp
+var options = new TrainingOptions
+{
+    Epochs = 30, BatchSize = 16,
+    Schedule = LearningRateSchedule.Cosine(totalSteps: 30 * batchesPerEpoch, minimumFactor: 0.05f).WithWarmup(100),
+    BatchOptions = new BatchOptions { MaxGradientNorm = 1 }
+};
+```
+
+`LearningRateScheduler` applies a schedule by hand: `new LearningRateScheduler(network.Optimizers, schedule)`, then
+`Advance()` after every update and `Restore()` at the end.
+
+### Sequence, encoder-decoder and graph networks
+
+The same loop trains the other kinds of networks, with the same options, validation, early stopping, schedules and
+clipping. The best network is a copy saved with `ModelSerializer`.
+
+```csharp
+NetworkTrainer.FitSequences(transformerOrRecurrent, sequences, targets, options, validationSequences, validationTargets);
+NetworkTrainer.FitEncoderDecoder(encoderDecoder, sources, decoderInputs, targets, options, (validSources, validInputs, validTargets));
+NetworkTrainer.FitGraphs(graphNetwork, graphs, targets, options, validationGraphs, validationTargets);
+```
+
+Targets have one vector per position (or node; null where there is none), and `Accuracy` counts the positions whose
+largest output is the target's. Without validation data, `ValidationSplit` keeps the last samples apart.
+
+## Data preparation
+
+The `ANN.Net.Data` namespace prepares tabular data:
+
+```csharp
+CsvTable table = CsvTable.Load("iris.csv");                     // RFC 4180 quoting; CsvOptions for ';', no header, culture
+Quad[][] features = table.Features("species");                  // numeric columns as they are, others one-hot
+var (targets, classes) = table.OneHot("species");               // one-hot targets and the encoder to decode them
+
+var scaler = new Standardizer();                                // or new MinMaxScaler(-1, 1)
+Quad[][] scaled = scaler.FitTransform(features);                // fit on the training data only in real use
+
+Fold split = DataSplit.TrainTest(scaled.Length, 0.2f, seed: 1, labels: DataSplit.Labels(targets));   // stratified
+IReadOnlyList<Quad[]> trainInputs = split.TrainingOf(scaled), testInputs = split.TestOf(scaled);
+
+foreach (Fold fold in DataSplit.KFold(scaled.Length, 5, seed: 1))   // cross-validation
+{
+    NetworkTrainer.Fit(Build(), fold.TrainingOf(scaled), fold.TrainingOf(targets));
+}
+
+string predicted = classes.Decode(network.Propagate(scaler.Transform(sample)));
+```
+
+- `Standardizer` maps every column to mean 0 and standard deviation 1 (population deviation; constant columns are
+  only centred). `MinMaxScaler` maps every column's training range to [low, high]. Both invert with
+  `InverseTransform`, for example to turn predicted values back into the original units.
+- `OneHot.Encode`/`Decode` and `CategoryEncoder<T>` (categories in sorted order) encode labels.
+- `DataSplit.TrainTest` and `DataSplit.KFold` give index folds; with `labels`, every class is split on its own so the
+  parts keep the class shares. The generic `TrainTest(inputs, targets, ...)` splits both lists together.
 
 ## Dropout
 
@@ -333,8 +411,8 @@ He weights as the neuron network of the same seed.
 
 Neuron, matrix, graph and nested networks train on the loss of their `LossType`: `Backpropagate` sends the
 gradient of that loss back through the network and returns the loss. `Errors` holds that gradient, which is
-predicted - target for `Squared`. With `OutputApplySoftMax` the gradient goes through the division of the outputs by
-their sum. Convolutional, transformer, recurrent and Word2Vec networks have their own losses: cross entropy for
+predicted - target for `Squared`. With `OutputApplySoftMax` the gradient goes through the soft-max: the division of
+the outputs by their sum, or the exponential soft-max (see below). Convolutional, transformer, recurrent and Word2Vec networks have their own losses: cross entropy for
 soft-max outputs, otherwise half the squared error.
 
 With e = predicted - target for each of the n outputs:
@@ -459,10 +537,30 @@ Every neuron, matrix layer, graph node, convolution and feed-forward block appli
 | `CubicBSpline` | cubic B-spline bump: (4 - 6x² + 3\|x\|³) / 6 below 1, (2 - \|x\|)³ / 6 from 1 to 2, 0 beyond; the basis of Kolmogorov-Arnold networks |
 
 Two values are not functions of one neuron's sum and are rejected with a `NotSupportedException` when a network is
-built: `SoftMax` divides every output by the sum over the layer, so set `OutputApplySoftMax = true` instead (with
-`Identity` outputs), and `BReLU` flips every second neuron of a layer, so it depends on the neuron's position. The
+built: `SoftMax` depends on every output of the layer, so set `OutputApplySoftMax = true` instead, and `BReLU` flips every second neuron of a layer, so it depends on the neuron's position. The
 tests check that every value is either built or rejected, compare every derivative with finite differences, and run
 each activation through a matrix network, its saved copy, its compact form and its ONNX export.
+
+### Soft-max outputs
+
+`OutputApplySoftMax = true` turns the output layer's weighted sums z into a distribution in one of two ways, chosen
+with `SoftMaxType` on `NetworkSettings`:
+
+- `SoftMaxType.DivideBySum` (default, as before): zᵢ / Σ zⱼ. The outputs are not activated, so they form a
+  distribution only while every sum is positive.
+- `SoftMaxType.Exponential`: exp(zᵢ) / Σ exp(zⱼ), as other libraries compute it. With `LossFunctionTypes.CrossEntropy`
+  the gradient of the weighted sums is the output minus the target.
+
+```csharp
+settings.OutputApplySoftMax = true;
+settings.SoftMaxType = SoftMaxType.Exponential;
+settings.LossType = LossFunctionTypes.CrossEntropy;
+IMatrixNetwork classifier = NetworkFactory.BuildMatrixFFN(settings, hidden);
+```
+
+Neuron and matrix networks compute it the same way. It is saved, compacted and exported to ONNX as `Softmax`, and
+ONNX classifiers that end in `Softmax` import as trainable matrix networks. Spiking conversion supports only the
+division by the sum.
 
 ## Convolutional networks
 
@@ -893,6 +991,56 @@ settings.FeedForwardType = FeedForwardType.NeuronGraph;
 
 - `FeedForwardType.MixtureOfExperts`: a mixture of experts, as in Switch
   Transformer and Mixtral (see below).
+- `FeedForwardType.Gated`: a gated feed-forward, act(x W_gate) ⊙ (x W_up) W_down, as
+  in LLaMA. With `ActivationTypes.SWISH` (SiLU) it is SwiGLU, with `GELU` GeGLU.
+
+`Normalization = NormalizationType.RMSNorm` replaces layer normalization with RMS
+normalization (no centring, no offset). `LabelSmoothing = 0.1f` trains soft-max
+outputs against targets mixed with the uniform distribution.
+
+### Attention variants
+
+`TransformerSettings.Attention` (and `EncoderDecoderSettings.Attention`) chooses how
+attention works. The defaults give the original transformer, computed exactly as
+before.
+
+```csharp
+settings.Attention = new AttentionSettings
+{
+    KeyValueHeadsCount = 2,                          // grouped-query attention; 1 = multi-query, 0 = one per head
+    PositionEncoding = PositionEncodingType.Rotary,  // Sinusoidal (default), Rotary, ALiBi, RelativeBias, None
+    WindowSize = 64,                                 // sliding window: keys at most 63 positions away
+    Dropout = 0.1f,                                  // dropout of the attention weights while training
+    Algorithm = AttentionAlgorithm.MemoryEfficient   // Standard, MemoryEfficient or Linear
+};
+```
+
+| Setting | What it does |
+|---|---|
+| `KeyValueHeadsCount` | grouped-query (GQA) and multi-query (MQA) attention: heads share key/value heads, so the cache shrinks |
+| `PositionEncoding = Rotary` | rotary position embeddings (RoPE, base `RotaryBase`) on queries and keys instead of added encodings |
+| `PositionEncoding = ALiBi` | linear biases by distance with a fixed slope per head |
+| `PositionEncoding = RelativeBias` | T5 relative position biases: a learned bias per head and log-spaced distance bucket (`RelativeBuckets`, `RelativeMaxDistance`) |
+| `WindowSize` | sliding-window (local) attention, causal or not |
+| `SparseBlockSize` | BigBird-style block-sparse attention: `SparseWindowBlocks` neighbouring blocks, `SparseGlobalBlocks` global blocks, `SparseRandomBlocks` random blocks (fixed per layer) |
+| `LatentDimension` | multi-head latent attention (MLA): keys and values come from a small shared latent vector, with a decoupled rotary part; decoding caches only the latents |
+| `Dropout` | dropout of the attention weights |
+| `Algorithm = MemoryEfficient` | exact attention computed key by key with an online soft-max (FlashAttention-style): memory grows linearly with the length |
+| `Algorithm = Linear` | Performer (FAVOR+) linear attention with `RandomFeatures` positive orthogonal random features: an approximation in linear time; decoding keeps a fixed-size state |
+
+Masks beyond the causal one are given per sequence through `IMaskedSequenceNetwork`:
+
+```csharp
+var masked = (IMaskedSequenceNetwork)transformer;
+masked.Propagate(sequence, AttentionMask.Prefix(prefixLength));    // prefix-LM: the prefix sees itself in full
+masked.Propagate(sequence, AttentionMask.FromMatrix(allowed));     // any pattern, e.g. padding
+masked.TrainBatch(sequences, targets, masks);
+```
+
+`AttentionMask` also has `Full`, `Causal`, `SlidingWindow`, `FromFunction` and `And`. All variants train, save
+with `ModelSerializer`, decode with the key-value cache and combine with each other, except that linear attention
+takes no masks beyond the causal one, no biases, windows, sparse patterns or attention dropout. Compact transformers
+support memory-efficient attention and dropout settings only.
 
 ### Mixture-of-experts transformers
 
@@ -1066,6 +1214,23 @@ Quad[] output = lstm.Step(input);
 Every `Propagate` starts from a zero state and trains through the whole sequence. Sequences can have any length.
 The gradient of all weights is collected for the sequence, clipped if `GradientClipping` is set, and applied once.
 `Step` gives exactly what `Propagate` gives at the same position.
+
+### Attention over the hidden states
+
+`Attention` adds Bahdanau or Luong attention on top of the last layer: at every step the hidden state h(t) attends
+to the hidden states of the sequence (only up to t in forward networks, so `Step` still works), and the output
+layer reads h̃(t) = tanh(W_c [context; h(t)] + b_c).
+
+| `RecurrentAttentionType` | Score of h(s) for h(t) |
+|---|---|
+| `Additive` | vᵀ tanh(W_q h(t) + W_k h(s) + b), Bahdanau; `AttentionDimension` sets the size of v (default: the hidden size) |
+| `Dot` | h(t) · h(s), Luong |
+| `General` | h(t) · W h(s), Luong |
+
+```csharp
+settings.Attention = RecurrentAttentionType.Additive;
+settings.AttentionDimension = 16;
+```
 
 ### Bidirectional networks
 
@@ -1849,8 +2014,13 @@ string continuation = model.Generate("Once upon a", new GenerationSettings
     MaxNewTokens = 50,
     Temperature = 0.8f,            // 0 = greedy
     TopK = 40,                     // 0 = sample from the whole vocabulary
+    TopP = 0.9f,                   // nucleus sampling: the most likely tokens up to 90% of the probability
+    RepetitionPenalty = 1.2f,      // > 1 makes tokens already in the sequence less likely
+    FrequencyPenalty = 0.1f,       // subtracted from the log-probability once per earlier occurrence
+    PresencePenalty = 0.1f,        // subtracted once for every token that occurred
     StopAtEndToken = true
 });
+int[] best = model.Generate(prompt, new GenerationSettings { BeamWidth = 4, LengthPenalty = 1, MaxNewTokens = 20 });   // beam search
 Quad[] next = model.PredictNext(tokenizer.Encode("Once upon a"));  // distribution over the next token
 ```
 
@@ -1858,4 +2028,6 @@ With word2vec embeddings the vectors are fixed input features and the
 transformer's input projection learns on top of them; without them the
 input is one-hot and the input projection is the embedding table. Generation
 decodes with a key-value cache while the sequence fits in the context (see "Decoding with a key-value cache") and
-re-propagates the last `ContextLength` tokens for every new token after that.
+re-propagates the last `ContextLength` tokens for every new token after that. Beam search keeps the `BeamWidth` most
+likely sequences by log-probability, ends a beam at the end token and picks the best by log-probability /
+length^`LengthPenalty`; it propagates every beam's context in full rather than through the cache.
