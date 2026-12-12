@@ -48,6 +48,15 @@ namespace ANN.Net.Abstractions.Settings
         public NeuronType CellType { get; set; } = NeuronType.LSTM;
 
         /// <summary>
+        /// Only for <see cref="NeuronType.GRU"/>: applies the reset gate after the recurrent weights of the candidate,
+        /// n = tanh(W_n x + b_in + r ⊙ (U_n h(t-1) + b_hn)), with a recurrent candidate bias b_hn of its own, as the GRU
+        /// of PyTorch (nn.GRU) and of Keras (reset_after, its default) and ONNX GRU with linear_before_reset = 1 do.
+        /// False (the default) applies it before them, n = tanh(W_n x + U_n (r ⊙ h(t-1)) + b_n), as Cho et al. and ONNX
+        /// GRU with linear_before_reset = 0 do. Other cells throw <see cref="System.ArgumentException"/> when it is set
+        /// </summary>
+        public bool GruResetAfter { get; set; }
+
+        /// <summary>
         /// Soft-max on every output vector, trained with cross entropy; otherwise the outputs are linear and trained with
         /// the squared error
         /// </summary>

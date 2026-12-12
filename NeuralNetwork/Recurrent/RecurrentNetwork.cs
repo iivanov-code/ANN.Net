@@ -88,6 +88,11 @@ namespace ANN.Net.Recurrent
 
         public NeuronType CellType => settings.CellType;
 
+        /// <summary>
+        /// Whether the GRU layers apply the reset gate after the recurrent weights; see <see cref="RecurrentNetworkSettings.GruResetAfter"/>
+        /// </summary>
+        internal bool GruResetAfter => settings.GruResetAfter;
+
         public int HiddenDimension => settings.HiddenDimension;
 
         public int LayersCount => settings.LayersCount;
@@ -415,7 +420,7 @@ namespace ANN.Net.Recurrent
             {
                 NeuronType.LSTM => new LstmLayer(inputs, settings.HiddenDimension, false, settings.ForgetGateBias, settings.OptimizerType, optimizers),
                 NeuronType.LSTMPeepHole => new LstmLayer(inputs, settings.HiddenDimension, true, settings.ForgetGateBias, settings.OptimizerType, optimizers),
-                NeuronType.GRU => new GruLayer(inputs, settings.HiddenDimension, settings.ForgetGateBias, settings.OptimizerType, optimizers),
+                NeuronType.GRU => new GruLayer(inputs, settings.HiddenDimension, settings.ForgetGateBias, settings.GruResetAfter, settings.OptimizerType, optimizers),
                 NeuronType.RNN => new SimpleRecurrentLayer(inputs, settings.HiddenDimension, settings.OptimizerType, optimizers),
                 _ => throw new ArgumentException($"{settings.CellType} is not a recurrent cell", nameof(settings)),
             };
@@ -431,6 +436,8 @@ namespace ANN.Net.Recurrent
                 throw new ArgumentException("Must be 0 or a positive number", nameof(settings.GradientClipping));
             if (!float.IsFinite(settings.ForgetGateBias)) throw new ArgumentException("Must be a finite number", nameof(settings.ForgetGateBias));
             if (!Enum.IsDefined(settings.Attention)) throw new ArgumentException("Invalid value", nameof(settings.Attention));
+            if (settings.GruResetAfter && settings.CellType != NeuronType.GRU)
+                throw new ArgumentException($"Only GRU cells apply the reset gate after the recurrent weights, not {settings.CellType}", nameof(settings.GruResetAfter));
             if (settings.Direction is not (RecurrentDirection.Forward or RecurrentDirection.Backward or RecurrentDirection.Both))
                 throw new ArgumentException("Must be Forward, Backward or Both", nameof(settings.Direction));
         }

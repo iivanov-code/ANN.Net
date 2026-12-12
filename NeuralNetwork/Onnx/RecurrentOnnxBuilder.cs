@@ -15,7 +15,9 @@ namespace ANN.Net.Onnx
     /// The cells map onto the ONNX operators exactly: an LSTM's gates i, f, g, o become i, o, f, c and its peepholes
     /// p_i, p_f, p_o become P = [P_i, P_o, P_f]; a GRU's gates r, u, n become z (= u), r, h with linear_before_reset = 0,
     /// which applies the reset gate before the recurrent weights as the network does, and its single candidate bias goes
-    /// to Wb_h with Rb_h = 0; an RNN is tanh. The recurrence biases Rb are 0, because the network has one bias per gate
+    /// to Wb_h with Rb_h = 0; a GRU that applies the reset gate after the recurrent weights
+    /// (<see cref="Abstractions.Settings.RecurrentNetworkSettings.GruResetAfter"/>) gets linear_before_reset = 1, with b_in in
+    /// Wb_h and b_hn in Rb_h; an RNN is tanh. The other recurrence biases Rb are 0, because the network has one bias per gate
     /// </summary>
     internal sealed class RecurrentOnnxBuilder
     {
@@ -100,13 +102,20 @@ namespace ANN.Net.Onnx
                     }
                 }
 
-                // Wb in the gate order, then Rb = 0
+                // Wb in the gate order, then Rb: 0 but for b_hn of a GRU that resets after the recurrent weights
                 for (int g = 0; g < gates; g++)
                 {
                     for (int j = 0; j < Hidden; j++) b.Add(biases[(order[g] * Hidden) + j]);
                 }
 
-                b.AddRange(new float[gates * Hidden]);
+                var recurrentBiases = new float[gates * Hidden];
+                if (layer is GruLayer { ResetAfter: true } gru)
+                {
+                    // Rb_h = b_hn, the bias inside the reset gate
+                    gru.RecurrentBias.Weights.CopyTo(recurrentBiases.AsSpan(2 * Hidden, Hidden));
+                }
+
+                b.AddRange(recurrentBiases);
 
                 if (layer is LstmLayer { HasPeepholes: true } lstm)
                 {
@@ -152,7 +161,7 @@ namespace ANN.Net.Onnx
                 OnnxGraph.IntAttribute("hidden_size", Hidden),
                 OnnxGraph.StringAttribute("direction", direction)
             };
-            if (op == "GRU") attributes.Add(OnnxGraph.IntAttribute("linear_before_reset", 0));
+            if (op == "GRU") attributes.Add(OnnxGraph.IntAttribute("linear_before_reset", network.GruResetAfter ? 1 : 0));
 
             // Y: [sequence, directions, batch, hidden]
             string y = graph.Node(op, operands.ToArray(), OnnxGraph.Attributes(attributes.ToArray()));
