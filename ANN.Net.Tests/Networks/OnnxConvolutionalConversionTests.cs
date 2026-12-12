@@ -156,6 +156,19 @@ namespace ANN.Net.Tests.Networks
             AssertConverts(Model(g, x, new long[] { -1, 2, 7, 7 }), 2, 7, 7);
         }
 
+        /// <summary>
+        /// SAME_LOWER puts the odd row of padding at the start, which equal padding at both ends gives as well, where
+        /// the last window stops before the end
+        /// </summary>
+        [Fact]
+        public void SameLowerPaddingAtTheStart_Converts()
+        {
+            var g = new G();
+            string x = Conv(g, "input", 2, 3, new[] { 3, 3 }, 1, attributes: new[] { G.StringAttribute("auto_pad", "SAME_LOWER"), Ints("strides", 2, 2) });
+
+            AssertConverts(Model(g, x, new long[] { -1, 2, 8, 8 }), 2, 8, 8);
+        }
+
         [Fact]
         public void OneDimensionalConvolutions_Convert()
         {
@@ -373,6 +386,10 @@ namespace ANN.Net.Tests.Networks
 
             yield return Case("non-square stride", "stride", g => Conv(g, "input", 2, 2, new[] { 3, 3 }, 1, attributes: Ints("strides", 1, 2)));
             yield return Case("asymmetric pads", "pads", g => Conv(g, "input", 2, 2, new[] { 3, 3 }, 1, attributes: new[] { Ints("pads", 0, 0, 1, 1), Ints("strides", 2, 2) }));
+            yield return Case("SAME_UPPER padding only the end", "pads", g => Conv(g, "input", 2, 2, new[] { 3, 3 }, 1, attributes: new[]
+            {
+                G.StringAttribute("auto_pad", "SAME_UPPER"), Ints("strides", 2, 2)
+            }));
             yield return Case("average pool counting the padding", "count", g => g.Node("AveragePool", new[] { Conv(g, "input", 2, 2, new[] { 3, 3 }, 1) },
                                                                                      G.Attributes(Ints("kernel_shape", 2, 2), Ints("pads", 1, 1, 1, 1), G.IntAttribute("count_include_pad", 1))));
             yield return Case("activation after average pooling", "activation", g => g.Node("Relu", new[] { g.Node("AveragePool", new[] { Conv(g, "input", 2, 2, new[] { 3, 3 }, 1) },
