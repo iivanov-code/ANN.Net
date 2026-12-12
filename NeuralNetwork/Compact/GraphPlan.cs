@@ -50,6 +50,11 @@ namespace ANN.Net.Compact
         /// </summary>
         public bool DivideBySum { get; private set; }
 
+        /// <summary>
+        /// The network takes the exponential soft-max of its outputs
+        /// </summary>
+        public bool Exponential { get; private set; }
+
         internal sealed record InputGroup(ActivationTypes Activation, int[] Positions);
 
         /// <param name="Sources">Columns the group reads</param>
@@ -73,7 +78,8 @@ namespace ANN.Net.Compact
             Levels = levels,
             Width = width,
             OutputColumns = outputColumns,
-            DivideBySum = DivideBySum
+            DivideBySum = DivideBySum,
+            Exponential = Exponential
         };
 
         public static GraphPlan Create(NetworkDocument document)
@@ -87,7 +93,8 @@ namespace ANN.Net.Compact
         /// </summary>
         public static GraphPlan Create(Matrix.MatrixNetwork network)
         {
-            var plan = new GraphPlan { InputCount = network.InputCount, DivideBySum = network.OutputApplySoftMax };
+            bool exponential = network.OutputApplySoftMax && network.SoftMaxType == SoftMaxType.Exponential;
+            var plan = new GraphPlan { InputCount = network.InputCount, DivideBySum = network.OutputApplySoftMax && !exponential, Exponential = exponential };
 
             if (network.ShouldNormalize)
             {
@@ -158,7 +165,8 @@ namespace ANN.Net.Compact
                 List<int> inputs = document.InputLayer.Where(x => Type(x) == NodeType.INPUT).ToList();
                 if (inputs.Count == 0) throw new NotSupportedException("The network has no inputs");
 
-                var plan = new GraphPlan { InputCount = inputs.Count, DivideBySum = document.OutputApplySoftMax };
+                bool exponential = document.OutputApplySoftMax && document.SoftMaxType == SoftMaxType.Exponential;
+                var plan = new GraphPlan { InputCount = inputs.Count, DivideBySum = document.OutputApplySoftMax && !exponential, Exponential = exponential };
 
                 if (document.ShouldNormalize)
                 {

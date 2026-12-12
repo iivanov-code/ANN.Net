@@ -74,6 +74,7 @@ namespace ANN.Net.Tests.Networks
         [InlineData("Softsign")]
         [InlineData("Softplus")]
         [InlineData("Identity")]
+        [InlineData("Softmax")]
         public void LastActivation_ConvertsToTheMatchingFunction(string activation)
         {
             OnnxModel model = OnnxImporter.Load(PyTorchStyle(activation));
@@ -151,7 +152,8 @@ namespace ANN.Net.Tests.Networks
             yield return new object[] { "convolution", Model(g => g.Node("Conv", new[] { "x", g.FloatTensor("k", Values(1, 8), 2, 1, 2, 2) }), new long[] { 1, 1, 3, 3 }) };
             yield return new object[] { "activation first", Model(g => g.Node("Gemm", new[] { g.Node("Relu", new[] { "x" }), Weights(g, 4, 2) })) };
             yield return new object[] { "two activations", Model(g => g.Node("Tanh", new[] { g.Node("Relu", new[] { g.Node("Gemm", new[] { "x", Weights(g, 4, 2) }) }) })) };
-            yield return new object[] { "softmax", Model(g => g.Node("Softmax", new[] { g.Node("Gemm", new[] { "x", Weights(g, 4, 2) }) })) };
+            yield return new object[] { "activated softmax", Model(g => g.Node("Softmax", new[] { g.Node("Relu", new[] { g.Node("Gemm", new[] { "x", Weights(g, 4, 2) }) }) })) };
+            yield return new object[] { "softmax over the batch", Model(g => g.Node("Softmax", new[] { g.Node("Gemm", new[] { "x", Weights(g, 4, 2) }) }, G.IntAttribute("axis", 0))) };
             yield return new object[] { "activated division by the sum", Model(g =>
             {
                 string relu = g.Node("Relu", new[] { g.Node("Gemm", new[] { "x", Weights(g, 4, 2) }) });

@@ -164,7 +164,11 @@ namespace ANN.Net
 
                 string output = Gather(values, columns);
 
-                if (plan.DivideBySum)
+                if (plan.Exponential)
+                {
+                    output = graph.Node("Softmax", new[] { output }, OnnxGraph.IntAttribute("axis", 1));
+                }
+                else if (plan.DivideBySum)
                 {
                     // ANN.Net divides every output by the sum of all outputs
                     float[] ones = Enumerable.Repeat(1f, columns.Length).ToArray();

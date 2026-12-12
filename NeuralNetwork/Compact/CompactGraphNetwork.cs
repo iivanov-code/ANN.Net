@@ -27,7 +27,8 @@ namespace ANN.Net.Compact
         private readonly Group[] groups;
         private readonly int width;
         private readonly int[] outputColumns;
-        private readonly bool divideBySum;
+        // 0: none, 1: divided by the sum, 2: exponential soft-max; old files wrote a bool for the first two
+        private readonly byte softMax;
         private readonly int gatherLength;
 
         public CompactGraphNetwork(GraphPlan plan, CompactOptions options = null)
@@ -45,13 +46,13 @@ namespace ANN.Net.Compact
             groups = plan.Levels.SelectMany(level => level).Select(g => new Group(g, options.Precision)).ToArray();
             width = plan.Width;
             outputColumns = plan.OutputColumns;
-            divideBySum = plan.DivideBySum;
+            softMax = (byte)(plan.Exponential ? 2 : plan.DivideBySum ? 1 : 0);
             gatherLength = Math.Max(inputCount, groups.Select(g => g.Sources.Length).DefaultIfEmpty(0).Max());
             (ParameterCount, SizeInBytes) = Sizes();
         }
 
         private CompactGraphNetwork(WeightPrecision precision, int inputCount, float[] inputMinimum, float[] inputRange, InputGroup[] inputGroups,
-                                    Group[] groups, int width, int[] outputColumns, bool divideBySum)
+                                    Group[] groups, int width, int[] outputColumns, byte softMax)
         {
             Precision = precision;
             this.inputCount = inputCount;
@@ -61,7 +62,7 @@ namespace ANN.Net.Compact
             this.groups = groups;
             this.width = width;
             this.outputColumns = outputColumns;
-            this.divideBySum = divideBySum;
+            this.softMax = softMax;
             gatherLength = Math.Max(inputCount, groups.Select(g => g.Sources.Length).DefaultIfEmpty(0).Max());
             (ParameterCount, SizeInBytes) = Sizes();
         }
@@ -90,7 +91,7 @@ namespace ANN.Net.Compact
             writer.Write(groups.Length);
             foreach (Group group in groups) group.Write(writer);
             writer.WriteArray(outputColumns);
-            writer.Write(divideBySum);
+            writer.Write(softMax);
         }
 
         /// <summary>
@@ -141,9 +142,10 @@ namespace ANN.Net.Compact
 
             int[] outputColumns = reader.ReadArray<int>();
             CompactIO.Require(outputColumns.Length > 0 && Array.TrueForAll(outputColumns, c => c >= -1 && c < width), "Invalid output columns");
-            bool divideBySum = reader.ReadBoolean();
+            byte softMax = reader.ReadByte();
+            CompactIO.Require(softMax <= 2, "Invalid soft-max");
 
-            return new CompactGraphNetwork(precision, inputCount, minimum, range, inputGroups, groups, width, outputColumns, divideBySum);
+            return new CompactGraphNetwork(precision, inputCount, minimum, range, inputGroups, groups, width, outputColumns, softMax);
         }
 
         public int InputCount => inputCount;
@@ -309,7 +311,16 @@ namespace ANN.Net.Compact
                 Span<float> output = outputs.Slice(b * outputStride, outputColumns.Length);
                 for (int i = 0; i < output.Length; i++) output[i] = outputColumns[i] < 0 ? 0 : row[outputColumns[i]];
 
-                if (!divideBySum) continue;
+                if (softMax == 0) continue;
+
+                if (softMax == 2)
+                {
+                    Quad[] exponential = new Quad[output.Length];
+                    for (int i = 0; i < output.Length; i++) exponential[i] = output[i];
+                    Transformers.TransformerUtils.SoftMax(exponential);
+                    for (int i = 0; i < output.Length; i++) output[i] = exponential[i];
+                    continue;
+                }
 
                 Quad total = 0;
                 foreach (float value in output) total += value;

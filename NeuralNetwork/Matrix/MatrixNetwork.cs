@@ -45,8 +45,10 @@ namespace ANN.Net.Matrix
         }
 
         internal MatrixNetwork(int inputCount, bool inputBias, ActivationTypes inputActivation, bool shouldNormalize, IReadOnlyList<Tuple<Quad, Quad>> minMax,
-                               bool softMax, LossFunctionTypes lossType, LossOptions lossOptions)
+                               bool softMax, LossFunctionTypes lossType, LossOptions lossOptions, SoftMaxType softMaxType = SoftMaxType.DivideBySum)
         {
+            if (!Enum.IsDefined(softMaxType)) throw new ArgumentException("Invalid value", nameof(softMaxType));
+            SoftMaxType = softMaxType;
             InputCount = inputCount;
             InputBias = inputBias;
             InputActivation = inputActivation;
@@ -70,6 +72,8 @@ namespace ANN.Net.Matrix
         internal bool ShouldNormalize { get; }
 
         internal bool OutputApplySoftMax { get; }
+
+        internal SoftMaxType SoftMaxType { get; }
 
         internal LossFunctionTypes LossType { get; }
 
@@ -98,7 +102,8 @@ namespace ANN.Net.Matrix
             using IDisposable seed = NetworkUtils.SeedRandom(settings.Seed);
 
             var network = new MatrixNetwork(settings.InputSettings.NeuronsCount, settings.InputSettings.HasBiasNeuron, settings.InputSettings.ActivationType,
-                                            settings.ShouldNormalize, settings.MinMaxValues, settings.OutputApplySoftMax, settings.LossType, settings.LossOptions);
+                                            settings.ShouldNormalize, settings.MinMaxValues, settings.OutputApplySoftMax, settings.LossType, settings.LossOptions,
+                                            settings.SoftMaxType);
 
             int previous = settings.InputSettings.NeuronsCount;
             bool previousBias = settings.InputSettings.HasBiasNeuron;
@@ -138,7 +143,7 @@ namespace ANN.Net.Matrix
                 throw new NotSupportedException("Matrix networks need the same activation for every input");
 
             var network = new MatrixNetwork(inputs.Count, inputBias != null, inputActivation, source.ShouldNormalize, source.MinMaxValues,
-                                            source.ApplySoftMax, source.LossType, source.LossOptions);
+                                            source.ApplySoftMax, source.LossType, source.LossOptions, source.SoftMaxType);
 
             List<List<INeuron>> layers = (source.HiddenLayers ?? Enumerable.Empty<ILayer<IHiddenNeuron>>())
                 .Select(layer => layer.Cast<INeuron>().ToList())
@@ -210,11 +215,18 @@ namespace ANN.Net.Matrix
         }
 
         /// <summary>
-        /// The network's soft-max divides every output by the sum of all outputs, summed as the neuron-graph network does
+        /// The network's soft-max: exponential, or every output divided by the sum of all outputs, summed as the
+        /// neuron-graph network does
         /// </summary>
         private Quad[] OutputValues(Quad[] outputs)
         {
             if (!OutputApplySoftMax) return (Quad[])outputs.Clone();
+            if (SoftMaxType == SoftMaxType.Exponential)
+            {
+                var exponential = (Quad[])outputs.Clone();
+                Transformers.TransformerUtils.SoftMax(exponential);
+                return exponential;
+            }
 
             float sum = outputs.Sum(x => (float)x);
             return outputs.Select(x => x / sum).ToArray();
@@ -227,7 +239,7 @@ namespace ANN.Net.Matrix
 
             // the network learns what the loss asks for: its gradient goes back through the soft-max and every layer
             Quad[] gradients = lossFunction.CalculateGradient(results);
-            BackpropagateLayers(OutputApplySoftMax ? GradientUtils.ThroughDivideBySum(gradients, last.Values) : (Quad[])gradients.Clone());
+            BackpropagateLayers(ThroughSoftMax(gradients, last.Values));
             Errors = gradients;
             return lossFunction.CalculateLoss(results);
         }
@@ -295,7 +307,7 @@ namespace ANN.Net.Matrix
 
         private MatrixNetwork Replicate(ReplicaContext context)
         {
-            var replica = new MatrixNetwork(InputCount, InputBias, InputActivation, ShouldNormalize, MinMaxValues, OutputApplySoftMax, LossType, LossOptions)
+            var replica = new MatrixNetwork(InputCount, InputBias, InputActivation, ShouldNormalize, MinMaxValues, OutputApplySoftMax, LossType, LossOptions, SoftMaxType)
             {
                 mode = mode
             };
@@ -316,12 +328,21 @@ namespace ANN.Net.Matrix
             GradientUtils.CheckLength(outputGradients, OutputSize, nameof(outputGradients));
             if (inputValues == null) throw new InvalidOperationException("Propagate must be called before BackpropagateGradient");
 
-            Quad[] gradient = OutputApplySoftMax ? GradientUtils.ThroughDivideBySum(outputGradients, Layers[^1].Values) : (Quad[])outputGradients.Clone();
+            Quad[] gradient = ThroughSoftMax(outputGradients, Layers[^1].Values);
             Errors = gradient;
             BackpropagateLayers(gradient);
 
             if (!ShouldNormalize) return (Quad[])InputGradients.Clone();
             return InputGradients.Select((g, i) => g / (MinMaxValues[i].Item2 - MinMaxValues[i].Item1)).ToArray();
+        }
+
+        /// <summary>
+        /// The gradient of the weighted sums of the last layer from that of the outputs
+        /// </summary>
+        private Quad[] ThroughSoftMax(Quad[] gradients, Quad[] sums)
+        {
+            if (!OutputApplySoftMax) return (Quad[])gradients.Clone();
+            return SoftMaxType == SoftMaxType.Exponential ? GradientUtils.ThroughSoftMax(gradients, Values) : GradientUtils.ThroughDivideBySum(gradients, sums);
         }
 
         private void BackpropagateLayers(Quad[] gradient)

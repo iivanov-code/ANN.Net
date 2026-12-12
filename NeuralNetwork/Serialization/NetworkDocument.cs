@@ -33,6 +33,11 @@ namespace ANN.Net.Serialization
         public bool OutputApplySoftMax { get; set; }
 
         /// <summary>
+        /// The soft-max of <see cref="OutputApplySoftMax"/>; files without it divide by the sum
+        /// </summary>
+        public SoftMaxType SoftMaxType { get; set; }
+
+        /// <summary>
         /// Layered network saved from a matrix network (<c>NetworkFactory.BuildMatrixFFN</c>); it loads as one again
         /// </summary>
         public bool? Matrix { get; set; }

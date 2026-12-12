@@ -201,6 +201,7 @@ namespace ANN.Net
                 LossOptions = layered.LossOptions,
                 ShouldNormalize = layered.ShouldNormalize,
                 OutputApplySoftMax = layered.ApplySoftMax,
+                SoftMaxType = layered.SoftMaxType,
                 MinMaxValues = layered.MinMaxValues?.Select(x => new[] { (float)x.Item1, (float)x.Item2 }).ToList(),
                 Kan = kan
             };
@@ -411,6 +412,7 @@ namespace ANN.Net
                 LossOptions = document.LossOptions,
                 ShouldNormalize = document.ShouldNormalize,
                 OutputApplySoftMax = document.OutputApplySoftMax,
+                SoftMaxType = document.SoftMaxType,
                 MinMaxValues = document.MinMaxValues?.Select(ToMinMax).ToList(),
                 InputSettings = new InputLayerSettings { NeuronsCount = (ushort)inputLayer.Count(x => x is not BiasNeuron) },
                 OutputSettings = new OutputLayerSettings { NeuronsCount = (ushort)outputLayer.Count }

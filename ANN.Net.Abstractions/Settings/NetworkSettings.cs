@@ -25,6 +25,11 @@ namespace ANN.Net.Abstractions.Settings
         public OutputLayerSettings OutputSettings { get; set; }
 
         public bool OutputApplySoftMax { get; set; }
+
+        /// <summary>
+        /// The soft-max of <see cref="OutputApplySoftMax"/>: dividing by the sum (the default) or exponential
+        /// </summary>
+        public SoftMaxType SoftMaxType { get; set; }
         public IUniqueIdentityGenerator IdentityGenerator { get; set; }
 
         /// <summary>

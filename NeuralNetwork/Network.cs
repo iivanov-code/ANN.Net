@@ -38,6 +38,8 @@ namespace ANN.Net
             this.shouldNormalize = settings.ShouldNormalize;
             this.Errors = new Quad[settings.OutputSettings.NeuronsCount];
             this.applySoftMax = settings.OutputApplySoftMax;
+            if (!Enum.IsDefined(settings.SoftMaxType)) throw new ArgumentException("Invalid value", nameof(settings.SoftMaxType));
+            this.SoftMaxType = settings.SoftMaxType;
             this.Optimizers = new List<LearningRateOptimizer>();
             this.lossFunction = NetworkUtils.GetLossFunction(settings.LossType, settings.LossOptions);
             this.LossType = settings.LossType;
@@ -52,14 +54,23 @@ namespace ANN.Net
 
         internal bool ApplySoftMax => applySoftMax;
 
+        internal SoftMaxType SoftMaxType { get; }
+
         public Quad[] Values
         {
             get
             {
                 if (applySoftMax)
                 {
-                    Quad sum = OutputNeurons.Sum(x => x.Value);
-                    return OutputNeurons.Select(x => x.Value / sum).ToArray();
+                    Quad[] sums = OutputNeurons.Select(x => x.Value).ToArray();
+                    if (SoftMaxType == SoftMaxType.Exponential)
+                    {
+                        Transformers.TransformerUtils.SoftMax(sums);
+                        return sums;
+                    }
+
+                    Quad sum = sums.Sum(x => x);
+                    return sums.Select(x => x / sum).ToArray();
                 }
                 else
                 {
@@ -219,8 +230,11 @@ namespace ANN.Net
         {
             GradientUtils.CheckLength(outputGradients, OutputNeurons.Count, nameof(outputGradients));
 
-            Quad[] values = OutputNeurons.Select(x => x.Value).ToArray();
-            Quad[] gradients = applySoftMax ? GradientUtils.ThroughDivideBySum(outputGradients, values) : outputGradients;
+            Quad[] gradients = !applySoftMax
+                ? outputGradients
+                : SoftMaxType == SoftMaxType.Exponential
+                    ? GradientUtils.ThroughSoftMax(outputGradients, Values)
+                    : GradientUtils.ThroughDivideBySum(outputGradients, OutputNeurons.Select(x => x.Value).ToArray());
             for (int i = 0; i < gradients.Length; i++)
             {
                 this.Errors[i] = gradients[i];

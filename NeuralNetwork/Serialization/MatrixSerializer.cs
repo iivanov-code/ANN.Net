@@ -23,6 +23,7 @@ namespace ANN.Net.Serialization
                 LossOptions = network.LossOptions,
                 ShouldNormalize = network.ShouldNormalize,
                 OutputApplySoftMax = network.OutputApplySoftMax,
+                SoftMaxType = network.SoftMaxType,
                 MinMaxValues = network.MinMaxValues?.Select(x => new[] { (float)x.Item1, (float)x.Item2 }).ToList()
             };
 

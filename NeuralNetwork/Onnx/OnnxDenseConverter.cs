@@ -40,6 +40,7 @@ namespace ANN.Net.Onnx
             IReadOnlyDictionary<string, OnnxTensor> constants = model.Constants;
             var layers = new List<PendingLayer>();
             bool softMax = false;
+            SoftMaxType softMaxType = SoftMaxType.DivideBySum;
             bool inputKnown = input.Dimensions.Skip(1).All(x => x > 0);
             int inputCount = inputKnown ? input.Dimensions.Skip(1).Aggregate(1, (a, b) => a * b) : -1;
 
@@ -113,7 +114,14 @@ namespace ANN.Net.Onnx
                         result = divided;
                         break;
                     case "Softmax":
-                        throw Unsupported(node, "the soft-max of matrix networks divides by the sum of the outputs instead of exponentiating; export the logits");
+                        Single(node, operands);
+                        Last(node, x, layers);
+                        if (Int(node, "axis", model.OpsetVersion < 13 ? 1 : -1) is not (1 or -1)) throw Unsupported(node, "only the soft-max over the features is supported");
+                        if (layers[^1].Activation != null) throw Unsupported(node, "the soft-max must follow the weighted sums directly");
+                        softMax = true;
+                        softMaxType = SoftMaxType.Exponential;
+                        result = x;
+                        break;
                     default:
                         Single(node, operands);
                         PendingLayer activated = Last(node, x, layers);
@@ -133,7 +141,7 @@ namespace ANN.Net.Onnx
             if (inputKnown && inputCount != layers[0].Inputs)
                 throw new NotSupportedException($"The input has {inputCount} features but the first layer takes {layers[0].Inputs}");
 
-            var network = new MatrixNetwork(layers[0].Inputs, layers[0].Bias != null, ActivationTypes.Identity, false, null, softMax, lossType, null);
+            var network = new MatrixNetwork(layers[0].Inputs, layers[0].Bias != null, ActivationTypes.Identity, false, null, softMax, lossType, null, softMaxType);
             for (int l = 0; l < layers.Count; l++)
             {
                 PendingLayer source = layers[l];

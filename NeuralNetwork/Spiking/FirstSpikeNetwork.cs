@@ -173,6 +173,7 @@ namespace ANN.Net.Spiking
                 for (int n = 0; n < group.Count; n++) bias[group.FirstColumn + n] = (float)biases[n];
             }
 
+            if (plan.Exponential) throw new NotSupportedException("Spiking networks read out the outputs divided by their sum, not the exponential soft-max");
             int[] layerStart = groups.Select(g => g.FirstColumn).Append(width).ToArray();
             int[] outputs = plan.OutputColumns.ToArray();
             CompactActivation identity = CompactActivation.Of(Abstractions.Enums.ActivationTypes.Identity);
