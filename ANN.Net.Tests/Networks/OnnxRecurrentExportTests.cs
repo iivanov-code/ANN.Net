@@ -19,19 +19,25 @@ namespace ANN.Net.Tests.Networks
         private const int Inputs = 3;
         private const int Outputs = 4;
 
-        private static readonly NeuronType[] Cells = { NeuronType.LSTM, NeuronType.LSTMPeepHole, NeuronType.GRU, NeuronType.RNN };
+        /// <summary>
+        /// Every cell; a GRU both with the reset gate before and after the recurrent weights
+        /// </summary>
+        private static readonly (NeuronType Cell, bool ResetAfter)[] Cells =
+        {
+            (NeuronType.LSTM, false), (NeuronType.LSTMPeepHole, false), (NeuronType.GRU, false), (NeuronType.GRU, true), (NeuronType.RNN, false)
+        };
         private static readonly RecurrentDirection[] Directions = { RecurrentDirection.Forward, RecurrentDirection.Backward, RecurrentDirection.Both };
 
-        public static TheoryData<NeuronType, RecurrentDirection, int, bool> Stacks()
+        public static TheoryData<NeuronType, bool, RecurrentDirection, int, bool> Stacks()
         {
-            var data = new TheoryData<NeuronType, RecurrentDirection, int, bool>();
-            foreach (NeuronType cell in Cells)
+            var data = new TheoryData<NeuronType, bool, RecurrentDirection, int, bool>();
+            foreach ((NeuronType cell, bool resetAfter) in Cells)
             {
                 foreach (RecurrentDirection direction in Directions)
                 {
                     foreach (int layers in new[] { 1, 2 })
                     {
-                        foreach (bool softMax in new[] { false, true }) data.Add(cell, direction, layers, softMax);
+                        foreach (bool softMax in new[] { false, true }) data.Add(cell, resetAfter, direction, layers, softMax);
                     }
                 }
             }
@@ -39,15 +45,15 @@ namespace ANN.Net.Tests.Networks
             return data;
         }
 
-        public static TheoryData<RecurrentAttentionType, NeuronType, RecurrentDirection, bool> Attentions()
+        public static TheoryData<RecurrentAttentionType, NeuronType, bool, RecurrentDirection, bool> Attentions()
         {
-            var data = new TheoryData<RecurrentAttentionType, NeuronType, RecurrentDirection, bool>();
+            var data = new TheoryData<RecurrentAttentionType, NeuronType, bool, RecurrentDirection, bool>();
             int index = 0;
             foreach (RecurrentAttentionType attention in new[] { RecurrentAttentionType.Additive, RecurrentAttentionType.Dot, RecurrentAttentionType.General })
             {
-                foreach (NeuronType cell in Cells)
+                foreach ((NeuronType cell, bool resetAfter) in Cells)
                 {
-                    foreach (RecurrentDirection direction in Directions) data.Add(attention, cell, direction, index++ % 2 == 0);
+                    foreach (RecurrentDirection direction in Directions) data.Add(attention, cell, resetAfter, direction, index++ % 2 == 0);
                 }
             }
 
@@ -58,11 +64,11 @@ namespace ANN.Net.Tests.Networks
         /// A network with random weights and biases, all of them away from 0
         /// </summary>
         private static RecurrentNetwork Network(NeuronType cell, RecurrentDirection direction, int layers, bool softMax,
-                                                RecurrentAttentionType attention = RecurrentAttentionType.None, int seed = 3)
+                                                RecurrentAttentionType attention = RecurrentAttentionType.None, int seed = 3, bool resetAfter = false)
         {
             var network = (RecurrentNetwork)NetworkFactory.BuildRecurrent(new RecurrentNetworkSettings
             {
-                InputDimension = Inputs, HiddenDimension = 5, LayersCount = (ushort)layers, OutputDimension = Outputs, CellType = cell,
+                InputDimension = Inputs, HiddenDimension = 5, LayersCount = (ushort)layers, OutputDimension = Outputs, CellType = cell, GruResetAfter = resetAfter,
                 Direction = direction, OutputApplySoftMax = softMax, Attention = attention, AttentionDimension = 6, Seed = seed
             });
 
@@ -100,23 +106,25 @@ namespace ANN.Net.Tests.Networks
 
         [Theory]
         [MemberData(nameof(Stacks))]
-        public void EveryCellDirectionAndStack_MatchesPropagate(NeuronType cell, RecurrentDirection direction, int layers, bool softMax)
+        public void EveryCellDirectionAndStack_MatchesPropagate(NeuronType cell, bool resetAfter, RecurrentDirection direction, int layers, bool softMax)
         {
-            RecurrentNetwork network = Network(cell, direction, layers, softMax);
+            RecurrentNetwork network = Network(cell, direction, layers, softMax, resetAfter: resetAfter);
 
             AssertSameAsNetwork(network, OnnxExporter.ExportRecurrent(network), Batch(3, 6, 11));
         }
 
         [Theory]
         [MemberData(nameof(Stacks))]
-        public void Export_ConvertsBackToAnEqualNetwork(NeuronType cell, RecurrentDirection direction, int layers, bool softMax)
+        public void Export_ConvertsBackToAnEqualNetwork(NeuronType cell, bool resetAfter, RecurrentDirection direction, int layers, bool softMax)
         {
-            RecurrentNetwork network = Network(cell, direction, layers, softMax);
+            RecurrentNetwork network = Network(cell, direction, layers, softMax, resetAfter: resetAfter);
 
             IRecurrentNetwork converted = OnnxImporter.ToRecurrentNetwork(OnnxImporter.Load(OnnxExporter.ExportRecurrent(network)));
 
             Assert.Equal(direction, ((RecurrentNetwork)converted).Direction);
             Assert.Equal(cell, ((RecurrentNetwork)converted).CellType);
+            Assert.Equal(resetAfter, ((RecurrentNetwork)converted).GruResetAfter);
+            Assert.Equal(network.ParameterCount, converted.ParameterCount);
             foreach (Quad[][] sequence in Batch(3, 6, 21))
             {
                 float[] expected = network.Propagate(sequence).SelectMany(v => v.Select(x => (float)x)).ToArray();
@@ -145,9 +153,9 @@ namespace ANN.Net.Tests.Networks
 
         [Theory]
         [MemberData(nameof(Attentions))]
-        public void EveryAttention_MatchesPropagate(RecurrentAttentionType attention, NeuronType cell, RecurrentDirection direction, bool softMax)
+        public void EveryAttention_MatchesPropagate(RecurrentAttentionType attention, NeuronType cell, bool resetAfter, RecurrentDirection direction, bool softMax)
         {
-            RecurrentNetwork network = Network(cell, direction, 2, softMax, attention);
+            RecurrentNetwork network = Network(cell, direction, 2, softMax, attention, resetAfter: resetAfter);
 
             AssertSameAsNetwork(network, OnnxExporter.ExportRecurrent(network), Batch(3, 6, 12));
         }

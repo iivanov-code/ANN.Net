@@ -130,6 +130,7 @@ namespace ANN.Net.Onnx
                 Direction = last.Direction,
                 OutputDimension = Small(outputs, "outputs"),
                 CellType = last.Cell == NeuronType.LSTM && peepholes ? NeuronType.LSTMPeepHole : last.Cell,
+                GruResetAfter = last.ResetAfter,
                 OutputApplySoftMax = output.SoftMax,
                 OptimizerType = optimizer,
                 InitializationType = WeightInitType.Xavier,
@@ -288,8 +289,8 @@ namespace ANN.Net.Onnx
             if (!first)
             {
                 Level previous = levels[^1];
-                if (level.Cell != previous.Cell || level.Direction != previous.Direction || level.Hidden != previous.Hidden)
-                    throw Unsupported(node, "all recurrent layers must have the same cell, direction and hidden size");
+                if (level.Cell != previous.Cell || level.ResetAfter != previous.ResetAfter || level.Direction != previous.Direction || level.Hidden != previous.Hidden)
+                    throw Unsupported(node, "all recurrent layers must have the same cell (and linear_before_reset), direction and hidden size");
             }
 
             for (int i = 5; i < node.Inputs.Count && i <= 6; i++)
@@ -532,6 +533,11 @@ namespace ANN.Net.Onnx
 
             public NeuronType Cell { get; private init; }
 
+            /// <summary>
+            /// A GRU with linear_before_reset 1, which applies the reset gate after the recurrent weights
+            /// </summary>
+            public bool ResetAfter { get; private init; }
+
             public RecurrentDirection Direction { get; private init; }
 
             public int DirectionCount => Direction == RecurrentDirection.Both ? 2 : 1;
@@ -580,11 +586,8 @@ namespace ANN.Net.Onnx
                 if (node.Attributes.ContainsKey("activation_alpha") || node.Attributes.ContainsKey("activation_beta")) throw Unsupported(node, "activation_alpha and activation_beta are not supported");
                 if (node.Attributes.ContainsKey("clip")) throw Unsupported(node, "clipped cells are not supported");
                 if (OnnxConversion.Int(node, "input_forget", 0) != 0) throw Unsupported(node, "LSTM with input_forget is not supported");
-                if (OnnxConversion.Int(node, "linear_before_reset", 0) != 0)
-                {
-                    throw Unsupported(node, "the GRU of ANN.Net applies the reset gate before the recurrent weights (linear_before_reset 0); "
-                                          + "the GRU of PyTorch and of Keras with reset_after applies it after them (linear_before_reset 1)");
-                }
+                bool resetAfter = OnnxConversion.Int(node, "linear_before_reset", 0) != 0;
+                if (resetAfter && cell != NeuronType.GRU) throw Unsupported(node, "linear_before_reset is only supported on GRU");
 
                 if (node.Inputs.Count > 4 && node.Inputs[4].Length > 0) throw Unsupported(node, "sequence_lens is not supported; every sequence runs to its end");
 
@@ -605,6 +608,7 @@ namespace ANN.Net.Onnx
                 return new Level
                 {
                     Cell = cell,
+                    ResetAfter = resetAfter,
                     Direction = mapped,
                     Hidden = hidden,
                     Inputs = (int)inputs,
@@ -618,7 +622,8 @@ namespace ANN.Net.Onnx
 
             /// <summary>
             /// Copies the weights of ONNX direction <paramref name="d"/>: ANN.Net keeps one matrix with a row per input
-            /// and hidden value and a column per gate unit, and one bias per column, which is the sum of ONNX's Wb and Rb
+            /// and hidden value and a column per gate unit, and one bias per column, which is the sum of ONNX's Wb and Rb.
+            /// A GRU with linear_before_reset 1 keeps Rb_h apart as b_hn, inside the reset gate, and takes only Wb_h for b_in
             /// </summary>
             public void Load(RecurrentLayer layer, int d)
             {
@@ -636,6 +641,18 @@ namespace ANN.Net.Onnx
                         for (int i = 0; i < inputs; i++) weights[(i * columns) + column] = w[(row * inputs) + i];
                         for (int k = 0; k < hidden; k++) weights[((inputs + k) * columns) + column] = r[(row * hidden) + k];
                         biases[column] = b == null ? 0 : b[row] + b[columns + row];
+                    }
+                }
+
+                if (layer is GruLayer { ResetAfter: true } gru)
+                {
+                    // ANN.Net's gate n is ONNX's gate h
+                    Span<float> recurrentBias = gru.RecurrentBias.Weights;
+                    int candidate = Gates[2] * hidden;
+                    for (int j = 0; j < hidden; j++)
+                    {
+                        biases[(2 * hidden) + j] = b == null ? 0 : b[candidate + j];
+                        recurrentBias[j] = b == null ? 0 : b[columns + candidate + j];
                     }
                 }
 

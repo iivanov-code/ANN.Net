@@ -148,7 +148,7 @@ namespace ANN.Net
         /// that can be trained further. The input is [steps, batch, features], or [batch, steps, features] with a
         /// Transpose in front of the first layer; the network reads one sequence at a time. These convert:
         /// <list type="bullet">
-        /// <item>LSTM (also with peepholes), GRU with linear_before_reset 0 and RNN with Tanh, forward, reverse or
+        /// <item>LSTM (also with peepholes), GRU and RNN with Tanh, forward, reverse or
         /// bidirectional, with their default activations, and with zero or no initial states (also zeros built with
         /// Shape and ConstantOfShape for the batch size)</item>
         /// <item>Stacks of them with the same cell, direction and hidden size, joined by the Squeeze, Transpose and
@@ -157,8 +157,10 @@ namespace ANN.Net
         /// the outputs. A model that ends with its recurrent layers gets an output layer that passes them on</item>
         /// </list>
         /// The gates are mapped from the ONNX order (LSTM i, o, f, c; GRU z, r, h) and the two ONNX biases are added.
-        /// Anything else throws <see cref="NotSupportedException"/> naming the node, among them GRU with
-        /// linear_before_reset 1 (the default of PyTorch and of Keras with reset_after), other activations, clip,
+        /// A GRU with linear_before_reset 1, as PyTorch's nn.GRU and Keras's GRU with reset_after (their default) export
+        /// it, becomes a GRU with <see cref="Abstractions.Settings.RecurrentNetworkSettings.GruResetAfter"/>, whose candidate keeps Rb_h apart
+        /// as the bias inside the reset gate; all layers of a stack must agree on it.
+        /// Anything else throws <see cref="NotSupportedException"/> naming the node, among them other activations, clip,
         /// input_forget, sequence_lens, non-zero initial states, and reading the last hidden or cell state
         /// </summary>
         /// <param name="optimizer">The optimizer of every weight</param>

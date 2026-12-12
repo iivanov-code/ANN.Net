@@ -127,16 +127,23 @@ namespace ANN.Net.Tests.Networks
         }
 
         /// <summary>
-        /// Stacked layers with the glue PyTorch puts between them, a Linear at every step and an optional Softmax
+        /// The attribute of a GRU that applies the reset gate after the recurrent weights, as PyTorch's nn.GRU does
         /// </summary>
-        private static byte[] Stack(string op, string direction, int layers, bool softMax, Initial initial = Initial.Shaped)
+        private static Action<ProtoWriter> ResetAfter => G.IntAttribute("linear_before_reset", 1);
+
+        /// <summary>
+        /// Stacked layers with the glue PyTorch puts between them, a Linear at every step and an optional Softmax;
+        /// <paramref name="resetAfter"/> makes GRUs as nn.GRU exports them, with linear_before_reset 1
+        /// </summary>
+        private static byte[] Stack(string op, string direction, int layers, bool softMax, Initial initial = Initial.Shaped, bool resetAfter = false)
         {
             var g = new G();
             string x = "input";
             int width = Features;
+            Action<ProtoWriter>[] attributes = resetAfter ? new[] { ResetAfter } : Array.Empty<Action<ProtoWriter>>();
             for (int l = 0; l < layers; l++)
             {
-                x = Joined(g, Recurrent(g, x, op, width, 10 * (l + 1), direction, initial)[0], direction);
+                x = Joined(g, Recurrent(g, x, op, width, 10 * (l + 1), direction, initial, attributes: attributes)[0], direction);
                 width = Hidden * Directions(direction);
             }
 
@@ -205,6 +212,7 @@ namespace ANN.Net.Tests.Networks
             IRecurrentNetwork network = AssertConverts(Stack(op, direction, layers, softMax: false));
 
             Assert.Equal(op == "LSTM" ? NeuronType.LSTM : op == "GRU" ? NeuronType.GRU : NeuronType.RNN, network.CellType);
+            Assert.False(((ANN.Net.Recurrent.RecurrentNetwork)network).GruResetAfter);
             Assert.Equal(direction == "forward" ? RecurrentDirection.Forward : direction == "reverse" ? RecurrentDirection.Backward : RecurrentDirection.Both, ((ANN.Net.Recurrent.RecurrentNetwork)network).Direction);
             Assert.Equal(layers, network.LayersCount);
             Assert.False(network.OutputApplySoftMax);
@@ -213,6 +221,95 @@ namespace ANN.Net.Tests.Networks
             long weights = count * gates * Hidden * (Features + Hidden + 1);
             for (int l = 1; l < layers; l++) weights += count * gates * Hidden * ((count * Hidden) + Hidden + 1);
             Assert.Equal(weights + (count * Hidden * Outputs) + Outputs, network.ParameterCount);
+        }
+
+        /// <summary>
+        /// nn.GRU, whose candidate is tanh(W_n x + b_in + r ⊙ (U_n h + b_hn)) (linear_before_reset 1), stacked with the
+        /// glue PyTorch writes: the network keeps Rb_h apart as b_hn
+        /// </summary>
+        [Theory]
+        [InlineData("forward", 1, false)]
+        [InlineData("forward", 2, true)]
+        [InlineData("reverse", 1, true)]
+        [InlineData("reverse", 2, false)]
+        [InlineData("bidirectional", 1, false)]
+        [InlineData("bidirectional", 2, true)]
+        public void StackedResetAfterGrus_ComputeWhatTheGraphComputes(string direction, int layers, bool softMax)
+        {
+            IRecurrentNetwork network = AssertConverts(Stack("GRU", direction, layers, softMax, resetAfter: true));
+
+            Assert.Equal(NeuronType.GRU, network.CellType);
+            Assert.True(((ANN.Net.Recurrent.RecurrentNetwork)network).GruResetAfter);
+            Assert.Equal(layers, network.LayersCount);
+            Assert.Equal(softMax, network.OutputApplySoftMax);
+
+            // the weights and biases of a GRU and b_hn of every layer
+            int count = Directions(direction);
+            long weights = count * ((3 * Hidden * (Features + Hidden + 1)) + Hidden);
+            for (int l = 1; l < layers; l++) weights += count * ((3 * Hidden * ((count * Hidden) + Hidden + 1)) + Hidden);
+            Assert.Equal(weights + (count * Hidden * Outputs) + Outputs, network.ParameterCount);
+        }
+
+        /// <summary>
+        /// nn.GRU(batch_first=True) and Keras GRU (reset_after, through tf2onnx) read [batch, steps, features] through a
+        /// Transpose; here with a constant zero state, out.reshape(-1, hidden), a Gemm and a soft-max
+        /// </summary>
+        [Fact]
+        public void BatchFirstResetAfterGruWithGemm_ComputesWhatTheGraphComputes()
+        {
+            var g = new G();
+            string x = g.Node("Transpose", new[] { "input" }, G.IntsAttribute("perm", 1, 0, 2));
+            x = Joined(g, Recurrent(g, x, "GRU", Features, 3, initial: Initial.Constant, attributes: ResetAfter)[0], "forward");
+            x = g.Node("Transpose", new[] { x }, G.IntsAttribute("perm", 1, 0, 2));
+            x = g.Node("Reshape", new[] { x, g.Int64Tensor("shape", new long[] { -1, Hidden }, 2) });
+            x = g.Node("Gemm", new[] { x, g.FloatTensor("weight", Values(40, Outputs * Hidden, 0.5f), Outputs, Hidden), g.FloatTensor("bias", Values(41, Outputs, 0.3f), Outputs) },
+                       G.IntAttribute("transB", 1));
+            x = g.Node("Softmax", new[] { x }, G.IntAttribute("axis", 1));
+            byte[] model = Model(g, x, new long[] { Batch, -1, Features });
+
+            IRecurrentNetwork network = AssertConverts(model, batchFirst: true);
+
+            Assert.True(((ANN.Net.Recurrent.RecurrentNetwork)network).GruResetAfter);
+            Assert.True(network.OutputApplySoftMax);
+        }
+
+        /// <summary>
+        /// A reset-after GRU without bias and initial states that ends the model
+        /// </summary>
+        [Fact]
+        public void ResetAfterGruWithoutBias_GivesTheHiddenVectors()
+        {
+            var g = new G();
+            string x = Joined(g, Recurrent(g, "input", "GRU", Features, 5, "bidirectional", Initial.None, bias: false, attributes: ResetAfter)[0], "bidirectional");
+            IRecurrentNetwork network = AssertConverts(Model(g, x, new long[] { -1, -1, Features }));
+
+            Assert.True(((ANN.Net.Recurrent.RecurrentNetwork)network).GruResetAfter);
+            Assert.Equal(2 * Hidden, network.OutputDimension);
+        }
+
+        [Fact]
+        public void ConvertedResetAfterGru_TrainsFurtherAndSavesAndLoads()
+        {
+            byte[] model = Stack("GRU", "bidirectional", 2, softMax: true, resetAfter: true);
+            IRecurrentNetwork network = OnnxImporter.ToRecurrentNetwork(OnnxImporter.Load(model), OptimizerTypes.Adam);
+
+            using (var stream = new MemoryStream())
+            {
+                ModelSerializer.Save(network, stream);
+                stream.Position = 0;
+                AssertSame(model, (IRecurrentNetwork)ModelSerializer.LoadSequence(stream));
+            }
+
+            foreach (LearningRateOptimizer optimizer in network.Optimizers) optimizer.LearningRate = 0.02f;
+            Quad[][][] inputs = Samples(50, 8, Steps * Features).Select(x => Sequence(x, Features)).ToArray();
+            Quad[][][] targets = inputs.Select((x, i) => x.Select((_, t) => Enumerable.Range(0, Outputs).Select(o => (Quad)(o == (i + t) % Outputs ? 1 : 0)).ToArray()).ToArray())
+                                       .ToArray();
+
+            Quad first = network.TrainBatch(inputs, targets);
+            Quad last = first;
+            for (int step = 0; step < 80; step++) last = network.TrainBatch(inputs, targets);
+
+            Assert.True(last < first / 2, $"loss went from {first} to {last}");
         }
 
         /// <summary>
@@ -306,7 +403,11 @@ namespace ANN.Net.Tests.Networks
             static string Layer(G g, string op, string direction = "forward", Initial initial = Initial.Shaped, params Action<ProtoWriter>[] attributes) =>
                 Joined(g, Recurrent(g, "input", op, Features, 1, direction, initial, attributes: attributes)[0], direction);
 
-            yield return Case("GRU of PyTorch", "linear_before_reset", g => Layer(g, "GRU", attributes: G.IntAttribute("linear_before_reset", 1)));
+            yield return Case("linear_before_reset on an LSTM", "linear_before_reset", g => Layer(g, "LSTM", attributes: ResetAfter));
+            yield return Case("GRUs that reset before and after the recurrent weights", "linear_before_reset", g =>
+                Joined(g, Recurrent(g, Layer(g, "GRU", attributes: ResetAfter), "GRU", Hidden, 2)[0], "forward"));
+            yield return Case("GRUs that reset after and before the recurrent weights", "same cell", g =>
+                Joined(g, Recurrent(g, Layer(g, "GRU"), "GRU", Hidden, 2, attributes: ResetAfter)[0], "forward"));
             yield return Case("other activations", "activations", g => Layer(g, "LSTM", attributes: G.StringsAttribute("activations", "Sigmoid", "Relu", "Tanh")));
             yield return Case("activation parameters", "activation_alpha", g => Layer(g, "RNN", attributes: new[]
             {

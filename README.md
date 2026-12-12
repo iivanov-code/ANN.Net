@@ -904,7 +904,7 @@ OnnxTensor adjacency = OnnxExporter.GraphAdjacency(graph);   // 1 at [from, to] 
 ```
 
 LSTM (with peepholes), GRU and RNN levels become the ONNX `LSTM`, `GRU` and `RNN` operators (forward, reverse or
-bidirectional); recurrent attention, graph layers and readouts become primitive operators. The output of a graph
+bidirectional; a GRU with `GruResetAfter` gets `linear_before_reset = 1`); recurrent attention, graph layers and readouts become primitive operators. The output of a graph
 neural network is [nodes, outputs], or [1, outputs] for a pooling readout.
 
 ## ONNX import
@@ -1209,6 +1209,7 @@ of [x, h] and a column per gate unit, so a step is one pass over it.
 | `LSTM` | i, f, o = σ(W z + b), g = tanh(W_g z + b_g), c(t) = f ⊙ c(t-1) + i ⊙ g, h(t) = o ⊙ tanh(c(t)) |
 | `LSTMPeepHole` | the same, and the gates also see the cell: p_i ⊙ c(t-1), p_f ⊙ c(t-1), p_o ⊙ c(t) (Gers and Schmidhuber) |
 | `GRU` | r, u = σ(W z + b), n = tanh(W_n [x, r ⊙ h(t-1)] + b_n), h(t) = (1 - u) ⊙ n + u ⊙ h(t-1) (Cho et al.) |
+| `GRU` with `GruResetAfter` | the same, but n = tanh(W_n x + b_in + r ⊙ (U_n h(t-1) + b_hn)), as PyTorch and Keras compute it |
 | `RNN` | h(t) = tanh(W z + b) |
 
 ```csharp
@@ -1237,6 +1238,11 @@ lstm.TrainBatch(sequences, targetsOfEach);        // or mini-batches on every pr
 lstm.ResetState();                                // run inputs as they arrive, keeping the state
 Quad[] output = lstm.Step(input);
 ```
+
+`GruResetAfter = true` applies the reset gate of a GRU after the recurrent weights, with a bias b_hn of its own
+inside it: the GRU of PyTorch (`nn.GRU`), of Keras (`reset_after`, its default) and ONNX `GRU` with
+`linear_before_reset = 1`. Such models convert with `OnnxImporter.ToRecurrentNetwork` and train further; other cells
+reject the setting.
 
 Every `Propagate` starts from a zero state and trains through the whole sequence. Sequences can have any length.
 The gradient of all weights is collected for the sequence, clipped if `GradientClipping` is set, and applied once.
