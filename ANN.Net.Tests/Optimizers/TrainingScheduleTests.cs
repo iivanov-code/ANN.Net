@@ -115,7 +115,8 @@ namespace ANN.Net.Tests.Optimizers
             LearningRateSchedule schedule = LearningRateSchedule.Cosine(6).WithWarmup(2);
             IRecurrentNetwork fitted = NetworkFactory.BuildRecurrent(Recurrent());
             IRecurrentNetwork manual = NetworkFactory.BuildRecurrent(Recurrent());
-            float rate = (float)fitted.Optimizers.First().LearningRate;
+            const float rate = 0.01f;
+            foreach (LearningRateOptimizer optimizer in fitted.Optimizers.Concat(manual.Optimizers)) optimizer.LearningRate = rate;
 
             TrainingResult<IRecurrentNetwork> result = NetworkTrainer.FitSequences(fitted, sequences, targets,
                 new TrainingOptions { Epochs = 2, BatchSize = 2, Shuffle = false, Schedule = schedule, KeepBestNetwork = false });

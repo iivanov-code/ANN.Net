@@ -88,9 +88,14 @@ namespace ANN.Net.Tests.Recurrent
             for (int k = 0; k < numeric.Count; k++)
             {
                 Quad[] after = network.Tensors[k].Values;
+                double scale = numeric[k].Max(Math.Abs);
                 for (int i = 0; i < after.Length; i++)
                 {
-                    GradientChecker.AssertClose(numeric[k][i], before[k][i] - after[i], $"tensor {k} value {i}");
+                    double analytic = before[k][i] - after[i];
+                    GradientChecker.AssertClose(numeric[k][i], analytic, $"tensor {k} value {i}");
+
+                    // tensors with small gradients, such as the key biases, are checked against their own scale too
+                    Assert.True(Math.Abs(numeric[k][i] - analytic) <= (0.05 * scale) + 1e-4, $"tensor {k} value {i}: numeric {numeric[k][i]} vs analytic {analytic}");
                 }
             }
         }
