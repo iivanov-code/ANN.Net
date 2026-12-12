@@ -22,7 +22,15 @@ namespace ANN.Net.Onnx
 
         public List<string> Strings { get; } = new List<string>();
 
-        public bool HasGraph { get; set; }
+        /// <summary>
+        /// The graph of a GRAPH attribute, such as a branch of If or the body of Loop and Scan
+        /// </summary>
+        public OnnxGraphDefinition Graph { get; set; }
+
+        /// <summary>
+        /// The graphs of a GRAPHS attribute
+        /// </summary>
+        public List<OnnxGraphDefinition> Graphs { get; } = new List<OnnxGraphDefinition>();
     }
 
     internal sealed class OnnxNode
@@ -58,16 +66,22 @@ namespace ANN.Net.Onnx
     }
 
     /// <summary>
-    /// Reads the ModelProto of onnx.proto into nodes, initializers, inputs and outputs
+    /// Reads the ModelProto of onnx.proto into nodes, initializers, inputs and outputs, with the subgraphs of If, Loop and
+    /// Scan and the tensors kept in external files
     /// </summary>
     internal static class OnnxModelReader
     {
         private const int FloatType = 1, Uint8Type = 2, Int8Type = 3, Uint16Type = 4, Int16Type = 5, Int32Type = 6, Int64Type = 7,
                           BoolType = 9, Float16Type = 10, DoubleType = 11, Uint32Type = 12, Uint64Type = 13, BFloat16Type = 16;
 
-        public static OnnxGraphDefinition Read(ReadOnlySpan<byte> model)
+        /// <summary>
+        /// Reads a model; tensors whose data_location is EXTERNAL are read from files of
+        /// <paramref name="externalDataDirectory"/> (null when the model comes without its directory)
+        /// </summary>
+        public static OnnxGraphDefinition Read(ReadOnlySpan<byte> model, string externalDataDirectory = null)
         {
             var definition = new OnnxGraphDefinition { OpsetVersion = -1 };
+            var external = new OnnxExternalData(externalDataDirectory);
             bool hasGraph = false;
             var reader = new ProtoReader(model);
             while (reader.Next())
@@ -78,7 +92,7 @@ namespace ANN.Net.Onnx
                         definition.ProducerName = reader.String();
                         break;
                     case 7:
-                        ReadGraph(reader.Bytes(), definition);
+                        ReadGraph(reader.Bytes(), definition, external);
                         hasGraph = true;
                         break;
                     case 8:
@@ -92,7 +106,21 @@ namespace ANN.Net.Onnx
 
             if (!hasGraph) throw new InvalidDataException("The file holds no ONNX graph");
             if (definition.OpsetVersion < 0) definition.OpsetVersion = 1;
+            ShareOpset(definition, definition.OpsetVersion);
             return definition;
+        }
+
+        /// <summary>
+        /// Subgraphs run with the operator set of the model
+        /// </summary>
+        private static void ShareOpset(OnnxGraphDefinition graph, long opset)
+        {
+            graph.OpsetVersion = opset;
+            foreach (OnnxAttribute attribute in graph.Nodes.SelectMany(x => x.Attributes.Values))
+            {
+                if (attribute.Graph != null) ShareOpset(attribute.Graph, opset);
+                foreach (OnnxGraphDefinition subgraph in attribute.Graphs) ShareOpset(subgraph, opset);
+            }
         }
 
         private static void ReadOpset(ReadOnlySpan<byte> data, OnnxGraphDefinition definition)
@@ -110,7 +138,7 @@ namespace ANN.Net.Onnx
             if (domain.Length == 0 || domain == "ai.onnx") definition.OpsetVersion = version;
         }
 
-        private static void ReadGraph(ReadOnlySpan<byte> data, OnnxGraphDefinition definition)
+        private static void ReadGraph(ReadOnlySpan<byte> data, OnnxGraphDefinition definition, OnnxExternalData external)
         {
             var reader = new ProtoReader(data);
             while (reader.Next())
@@ -118,13 +146,13 @@ namespace ANN.Net.Onnx
                 switch (reader.Field)
                 {
                     case 1:
-                        definition.Nodes.Add(ReadNode(reader.Bytes()));
+                        definition.Nodes.Add(ReadNode(reader.Bytes(), external));
                         break;
                     case 2:
                         definition.Name = reader.String();
                         break;
                     case 5:
-                        var (name, tensor) = ReadTensor(reader.Bytes());
+                        var (name, tensor) = ReadTensor(reader.Bytes(), external);
                         definition.Initializers[name ?? string.Empty] = tensor;
                         break;
                     case 11:
@@ -143,7 +171,7 @@ namespace ANN.Net.Onnx
             definition.Inputs.RemoveAll(x => definition.Initializers.ContainsKey(x.Name));
         }
 
-        private static OnnxNode ReadNode(ReadOnlySpan<byte> data)
+        private static OnnxNode ReadNode(ReadOnlySpan<byte> data, OnnxExternalData external)
         {
             var node = new OnnxNode();
             var reader = new ProtoReader(data);
@@ -164,7 +192,7 @@ namespace ANN.Net.Onnx
                         node.OpType = reader.String();
                         break;
                     case 5:
-                        var (name, attribute) = ReadAttribute(reader.Bytes());
+                        var (name, attribute) = ReadAttribute(reader.Bytes(), external);
                         node.Attributes[name] = attribute;
                         break;
                     case 7:
@@ -180,7 +208,7 @@ namespace ANN.Net.Onnx
             return node;
         }
 
-        private static (string Name, OnnxAttribute Attribute) ReadAttribute(ReadOnlySpan<byte> data)
+        private static (string Name, OnnxAttribute Attribute) ReadAttribute(ReadOnlySpan<byte> data, OnnxExternalData external)
         {
             string name = null;
             var attribute = new OnnxAttribute();
@@ -202,12 +230,13 @@ namespace ANN.Net.Onnx
                         attribute.String = System.Text.Encoding.UTF8.GetString(reader.Bytes());
                         break;
                     case 5:
-                        attribute.Tensor = ReadTensor(reader.Bytes()).Tensor;
+                        attribute.Tensor = ReadTensor(reader.Bytes(), external).Tensor;
                         break;
                     case 6:
+                        attribute.Graph = ReadSubgraph(reader.Bytes(), external);
+                        break;
                     case 11:
-                        attribute.HasGraph = true;
-                        reader.Skip();
+                        attribute.Graphs.Add(ReadSubgraph(reader.Bytes(), external));
                         break;
                     case 7:
                         reader.Floats(attribute.Floats);
@@ -216,7 +245,7 @@ namespace ANN.Net.Onnx
                         reader.Int64s(attribute.Ints);
                         break;
                     case 9:
-                        attribute.Strings.Add(System.Text.Encoding.UTF8.GetString(reader.Bytes()));
+                        attribute.Strings.Add(reader.String());
                         break;
                     default:
                         reader.Skip();
@@ -225,6 +254,13 @@ namespace ANN.Net.Onnx
             }
 
             return (name ?? throw new InvalidDataException("An ONNX attribute has no name"), attribute);
+        }
+
+        private static OnnxGraphDefinition ReadSubgraph(ReadOnlySpan<byte> data, OnnxExternalData external)
+        {
+            var graph = new OnnxGraphDefinition();
+            ReadGraph(data, graph, external);
+            return graph;
         }
 
         private static OnnxValueInfo ReadValueInfo(ReadOnlySpan<byte> data)
@@ -299,13 +335,14 @@ namespace ANN.Net.Onnx
                                      elementType is FloatType or Float16Type or DoubleType or BFloat16Type || elementType == 0);
         }
 
-        public static (string Name, OnnxTensor Tensor) ReadTensor(ReadOnlySpan<byte> data)
+        private static (string Name, OnnxTensor Tensor) ReadTensor(ReadOnlySpan<byte> data, OnnxExternalData externalData)
         {
             string name = null;
             int dataType = 0;
             var dimensions = new List<long>();
             ReadOnlySpan<byte> raw = default;
             bool hasRaw = false, external = false;
+            var location = new Dictionary<string, string>(StringComparer.Ordinal);
             var floats = new List<float>();
             var longs = new List<long>();
             var doubles = new List<double>();
@@ -339,6 +376,9 @@ namespace ANN.Net.Onnx
                     case 10:
                         reader.Doubles(doubles);
                         break;
+                    case 13:
+                        ReadEntry(reader.Bytes(), location);
+                        break;
                     case 14:
                         external = reader.Int64() == 1;
                         break;
@@ -348,7 +388,11 @@ namespace ANN.Net.Onnx
                 }
             }
 
-            if (external) throw new NotSupportedException($"The tensor {name} keeps its data in an external file, which is not supported");
+            if (external)
+            {
+                raw = externalData.Read(name, location);
+                hasRaw = true;
+            }
 
             int[] shape = dimensions.Select(x => checked((int)x)).ToArray();
             int length = OnnxTensor.Size(shape);
@@ -400,6 +444,23 @@ namespace ANN.Net.Onnx
             }
 
             return (name, tensor);
+        }
+
+        /// <summary>
+        /// A StringStringEntryProto: the key and value of an external data entry
+        /// </summary>
+        private static void ReadEntry(ReadOnlySpan<byte> data, Dictionary<string, string> entries)
+        {
+            string key = null, value = string.Empty;
+            var reader = new ProtoReader(data);
+            while (reader.Next())
+            {
+                if (reader.Field == 1) key = reader.String();
+                else if (reader.Field == 2) value = reader.String();
+                else reader.Skip();
+            }
+
+            if (key != null) entries[key] = value;
         }
 
         private static int ElementSize(int dataType) => dataType switch

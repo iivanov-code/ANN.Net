@@ -42,6 +42,10 @@ namespace ANN.Net.Onnx
                 case "Resize":
                 case "Upsample":
                     return One(Resize(node, inputs, opset));
+                case "LSTM":
+                case "GRU":
+                case "RNN":
+                    return Recurrent(node, inputs);
                 default:
                     if (node.OpType.StartsWith("Reduce", StringComparison.Ordinal)) return One(Reduce(node, inputs, opset));
                     throw new NotSupportedException($"The ONNX operator {node.OpType} is not supported");
@@ -100,7 +104,7 @@ namespace ANN.Net.Onnx
         }
 
         /// <summary>
-        /// Geometry of a 1-D or 2-D window operator: kernel, strides, dilations and paddings per spatial axis
+        /// Geometry of a window operator: kernel, strides, dilations and paddings per spatial axis
         /// </summary>
         private sealed class Window
         {
@@ -159,11 +163,13 @@ namespace ANN.Net.Onnx
         }
 
         /// <summary>
-        /// Spatial dimensions of an [N, C, ...] tensor; 1-D operators get a height of 1 so the 2-D loops run them
+        /// Spatial dimensions of an [N, C, ...] tensor of one or two spatial axes; 1-D operators get a height of 1 so the
+        /// 2-D loops run them (three and more spatial axes run in <see cref="ConvolutionNd"/>, <see cref="PoolNd"/> and
+        /// <see cref="TransposedConvolutionNd"/>)
         /// </summary>
         private static (int Batch, int Channels, int Height, int Width) Spatial(OnnxTensor input)
         {
-            if (input.Rank is < 3 or > 4) throw new NotSupportedException("Only 1-D and 2-D convolutions and pools are supported");
+            if (input.Rank is < 3 or > 4) throw new InvalidOperationException($"Convolutions and pools need an input of shape [N, C, ...], not [{string.Join(", ", input.Shape)}]");
             return input.Rank == 3 ? (input.Shape[0], input.Shape[1], 1, input.Shape[2]) : (input.Shape[0], input.Shape[1], input.Shape[2], input.Shape[3]);
         }
 
@@ -171,6 +177,7 @@ namespace ANN.Net.Onnx
 
         private static OnnxTensor Convolution(OnnxNode node, OnnxTensor x, OnnxTensor w, OnnxTensor b)
         {
+            if (x.Rank > 4) return ConvolutionNd(node, x, w, b);
             var (batch, channels, height, width) = Spatial(x);
             int filters = w.Shape[0], groups = (int)Int(node, "group", 1);
             int channelsPerGroup = channels / groups, filtersPerGroup = filters / groups;
@@ -222,34 +229,12 @@ namespace ANN.Net.Onnx
 
         private static OnnxTensor TransposedConvolution(OnnxNode node, OnnxTensor x, OnnxTensor w, OnnxTensor b)
         {
+            if (x.Rank > 4) return TransposedConvolutionNd(node, x, w, b);
             var (batch, channels, height, width) = Spatial(x);
             int groups = (int)Int(node, "group", 1);
             int channelsPerGroup = channels / groups, filtersPerGroup = w.Shape[1], filters = filtersPerGroup * groups;
-            int axes = x.Rank - 2;
             int[] kernel = w.Shape[2..];
-            int[] Attribute(string name, int fallback) => Ints(node, name)?.Select(v => (int)v).ToArray() ?? Enumerable.Repeat(fallback, axes).ToArray();
-            int[] strides = Attribute("strides", 1), dilations = Attribute("dilations", 1), outputPadding = Attribute("output_padding", 0);
-            int[] pads = Ints(node, "pads")?.Select(v => (int)v).ToArray() ?? new int[2 * axes];
-            int[] outputShape = Ints(node, "output_shape")?.Select(v => (int)v).ToArray();
-            string autoPad = String(node, "auto_pad", "NOTSET");
-
-            var begin = new int[axes];
-            var size = new int[axes];
-            for (int d = 0; d < axes; d++)
-            {
-                int full = (strides[d] * (x.Shape[2 + d] - 1)) + outputPadding[d] + ((kernel[d] - 1) * dilations[d]) + 1;
-                if (outputShape != null || autoPad is "SAME_UPPER" or "SAME_LOWER")
-                {
-                    size[d] = outputShape?[outputShape.Length - axes + d] ?? x.Shape[2 + d] * strides[d];
-                    int total = full - size[d];
-                    begin[d] = autoPad == "SAME_UPPER" ? total / 2 : total - (total / 2);
-                }
-                else
-                {
-                    begin[d] = pads[d];
-                    size[d] = full - pads[d] - pads[d + axes];
-                }
-            }
+            var (strides, dilations, begin, size) = TransposedGeometry(node, x, kernel);
 
             int[] kernel2 = Pad2(kernel, 1), stride = Pad2(strides, 1), dilation = Pad2(dilations, 1), begin2 = Pad2(begin, 0), size2 = Pad2(size, 1);
             int kh = kernel2[0], kw = kernel2[1], oh = size2[0], ow = size2[1];
@@ -294,8 +279,42 @@ namespace ANN.Net.Onnx
             return new OnnxTensor(result, new[] { batch, filters }.Concat(size).ToArray());
         }
 
+        /// <summary>
+        /// Strides, dilations, leading padding and output size per spatial axis of a transposed convolution
+        /// </summary>
+        private static (int[] Strides, int[] Dilations, int[] Begin, int[] Size) TransposedGeometry(OnnxNode node, OnnxTensor x, int[] kernel)
+        {
+            int axes = x.Rank - 2;
+            int[] Attribute(string name, int fallback) => Ints(node, name)?.Select(v => (int)v).ToArray() ?? Enumerable.Repeat(fallback, axes).ToArray();
+            int[] strides = Attribute("strides", 1), dilations = Attribute("dilations", 1), outputPadding = Attribute("output_padding", 0);
+            int[] pads = Ints(node, "pads")?.Select(v => (int)v).ToArray() ?? new int[2 * axes];
+            int[] outputShape = Ints(node, "output_shape")?.Select(v => (int)v).ToArray();
+            string autoPad = String(node, "auto_pad", "NOTSET");
+
+            var begin = new int[axes];
+            var size = new int[axes];
+            for (int d = 0; d < axes; d++)
+            {
+                int full = (strides[d] * (x.Shape[2 + d] - 1)) + outputPadding[d] + ((kernel[d] - 1) * dilations[d]) + 1;
+                if (outputShape != null || autoPad is "SAME_UPPER" or "SAME_LOWER")
+                {
+                    size[d] = outputShape?[outputShape.Length - axes + d] ?? x.Shape[2 + d] * strides[d];
+                    int total = full - size[d];
+                    begin[d] = autoPad == "SAME_UPPER" ? total / 2 : total - (total / 2);
+                }
+                else
+                {
+                    begin[d] = pads[d];
+                    size[d] = full - pads[d] - pads[d + axes];
+                }
+            }
+
+            return (strides, dilations, begin, size);
+        }
+
         private static OnnxTensor Pool(OnnxNode node, OnnxTensor x, bool max)
         {
+            if (x.Rank > 4) return PoolNd(node, x, max);
             var (batch, channels, height, width) = Spatial(x);
             int[] kernelShape = Ints(node, "kernel_shape").Select(v => (int)v).ToArray();
             Window window = Geometry(node, x.Shape[2..], kernelShape, Int(node, "ceil_mode", 0) != 0);

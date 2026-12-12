@@ -28,20 +28,35 @@ namespace ANN.Net.Onnx
         private const int AttributeInt = 2;
         private const int AttributeString = 3;
         private const int AttributeTensor = 4;
+        private const int AttributeGraph = 5;
         private const int AttributeFloats = 6;
         private const int AttributeInts = 7;
         private const int AttributeStrings = 8;
 
         private readonly List<Action<ProtoWriter>> nodes = new List<Action<ProtoWriter>>();
         private readonly List<Action<ProtoWriter>> initializers = new List<Action<ProtoWriter>>();
+        private readonly string scope;
         private int counter;
+
+        public OnnxGraph()
+            : this(null)
+        {
+        }
+
+        /// <param name="scope">Prefix of the value names, so that a subgraph's names differ from those around it</param>
+        public OnnxGraph(string scope)
+        {
+            this.scope = scope;
+        }
 
         /// <summary>
         /// Unique value name
         /// </summary>
         public string Name(string prefix)
         {
-            return string.Create(CultureInfo.InvariantCulture, $"{prefix}_{counter++}");
+            return scope == null
+                ? string.Create(CultureInfo.InvariantCulture, $"{prefix}_{counter++}")
+                : string.Create(CultureInfo.InvariantCulture, $"{scope}_{prefix}_{counter++}");
         }
 
         public string FloatTensor(string prefix, float[] values, params long[] dims)
@@ -102,6 +117,25 @@ namespace ANN.Net.Onnx
             return RawTensor(prefix, DoubleType, MemoryMarshal.AsBytes(values.AsSpan()).ToArray(), dims);
         }
 
+        /// <summary>
+        /// An initializer whose data_location is EXTERNAL, with the given external_data entries (location, offset,
+        /// length) and no data of its own
+        /// </summary>
+        public string ExternalTensor(string prefix, int dataType, IEnumerable<KeyValuePair<string, string>> entries, params long[] dims)
+        {
+            string name = Name(prefix);
+            KeyValuePair<string, string>[] list = entries.ToArray();
+            initializers.Add(w =>
+            {
+                foreach (long dim in dims) w.Int64(1, dim);
+                w.Int64(2, dataType);
+                w.String(8, name);
+                foreach (var (key, value) in list) w.Message(13, e => e.String(1, key).String(2, value));
+                w.Int64(14, 1);
+            });
+            return name;
+        }
+
         public string Int64Tensor(string prefix, long[] values, params long[] dims)
         {
             string name = Name(prefix);
@@ -144,6 +178,22 @@ namespace ANN.Net.Onnx
             });
 
             return names;
+        }
+
+        /// <summary>
+        /// A node with the given outputs, any of which may be empty to leave an optional output out
+        /// </summary>
+        public void Node(string opType, string[] inputs, string[] outputs, Action<ProtoWriter> attributes)
+        {
+            string name = Name(opType + "_node");
+            nodes.Add(w =>
+            {
+                foreach (string input in inputs) w.String(1, input);
+                foreach (string output in outputs) w.String(2, output);
+                w.String(3, name);
+                w.String(4, opType);
+                attributes?.Invoke(w);
+            });
         }
 
         public static Action<ProtoWriter> IntAttribute(string name, long value)
@@ -189,6 +239,14 @@ namespace ANN.Net.Onnx
         public static Action<ProtoWriter> FloatAttribute(string name, float value)
         {
             return w => w.Message(5, a => a.String(1, name).Float(2, value).Int64(20, AttributeFloat));
+        }
+
+        /// <summary>
+        /// A GRAPH attribute, such as a branch of If or the body of Loop and Scan, from <see cref="ToGraph"/>
+        /// </summary>
+        public static Action<ProtoWriter> GraphAttribute(string name, Action<ProtoWriter> graph)
+        {
+            return w => w.Message(5, a => a.String(1, name).Message(6, graph).Int64(20, AttributeGraph));
         }
 
         /// <summary>
@@ -240,28 +298,7 @@ namespace ANN.Net.Onnx
             var model = new ProtoWriter();
             model.Int64(1, opset >= 19 ? 9 : opset >= 15 ? 8 : IrVersion)
                  .String(2, "ANN.Net")
-                 .Message(7, graph =>
-                 {
-                     foreach (var node in nodes) graph.Message(1, node);
-                     graph.String(2, "graph");
-                     foreach (var initializer in initializers) graph.Message(5, initializer);
-                     foreach (var (name, dataType, dims) in inputs)
-                     {
-                         graph.Message(11, v => v.String(1, name).Message(2, type => type.Message(1, tensor =>
-                         {
-                             tensor.Int64(1, dataType);
-                             tensor.Message(2, shape =>
-                             {
-                                 foreach (long dim in dims) shape.Message(1, d => _ = dim < 0 ? d.String(2, "n") : d.Int64(1, dim));
-                             });
-                         })));
-                     }
-
-                     foreach (var (name, dataType) in outputs)
-                     {
-                         graph.Message(12, v => v.String(1, name).Message(2, type => type.Message(1, tensor => tensor.Int64(1, dataType))));
-                     }
-                 })
+                 .Message(7, ToGraph("graph", inputs, outputs))
                  .Message(8, set => set.String(1, string.Empty).Int64(2, opset));
 
             return model.ToArray();
@@ -342,6 +379,39 @@ namespace ANN.Net.Onnx
                     }
                 });
             }));
+        }
+
+        /// <summary>
+        /// Encodes the graph as a GraphProto with any inputs (dimensions below 0 are left open, null dimensions give no
+        /// shape) and outputs of the given data types; for the subgraphs of <see cref="GraphAttribute"/> and for models
+        /// </summary>
+        public Action<ProtoWriter> ToGraph(string graphName, IEnumerable<(string Name, int DataType, long[] Dims)> inputs, IEnumerable<(string Name, int DataType)> outputs)
+        {
+            var inputList = inputs.ToList();
+            var outputList = outputs.ToList();
+            return graph =>
+            {
+                foreach (var node in nodes) graph.Message(1, node);
+                graph.String(2, graphName);
+                foreach (var initializer in initializers) graph.Message(5, initializer);
+                foreach (var (name, dataType, dims) in inputList)
+                {
+                    graph.Message(11, v => v.String(1, name).Message(2, type => type.Message(1, tensor =>
+                    {
+                        tensor.Int64(1, dataType);
+                        if (dims == null) return;
+                        tensor.Message(2, shape =>
+                        {
+                            foreach (long dim in dims) shape.Message(1, d => _ = dim < 0 ? d.String(2, "n") : d.Int64(1, dim));
+                        });
+                    })));
+                }
+
+                foreach (var (name, dataType) in outputList)
+                {
+                    graph.Message(12, v => v.String(1, name).Message(2, type => type.Message(1, tensor => tensor.Int64(1, dataType))));
+                }
+            };
         }
 
         private static void WriteTensor(ProtoWriter w, string name, int dataType, byte[] rawData, params long[] dims)
