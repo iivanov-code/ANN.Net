@@ -517,7 +517,7 @@ namespace ANN.Net.Optimizers
         public OptimizerState SaveState()
         {
             if (collected != null) throw new InvalidOperationException("A collector keeps no state");
-            if (StatePerValue == 0 && !HasStep) return null;
+            if (StatePerValue == 0 && !HasStep && master == null) return null;
 
             var values = new float[StatePerValue * Length];
             int offset = 0;
@@ -527,7 +527,13 @@ namespace ANN.Net.Optimizers
                 offset += Length;
             }
 
-            return new OptimizerState { Step = HasStep ? t : null, Values = values };
+            return new OptimizerState
+            {
+                Step = HasStep ? t : null,
+                Values = values,
+                Quantization = quantization,
+                Master = master == null ? null : MemoryMarshal.Cast<Quad, float>(master.AsSpan()).ToArray()
+            };
         }
 
         public void RestoreState(OptimizerState state)
@@ -542,6 +548,30 @@ namespace ANN.Net.Optimizers
             }
 
             RestoreStep(state);
+            RestoreMaster(state.Quantization, state.Master);
+        }
+
+        /// <summary>
+        /// The full-precision master copies of quantization-aware training, or null
+        /// </summary>
+        internal float[] MasterValues => master == null ? null : MemoryMarshal.Cast<Quad, float>(master.AsSpan()).ToArray();
+
+        /// <summary>
+        /// Continues quantization-aware training from saved master copies: the values become them rounded to
+        /// <paramref name="format"/>. With <see cref="QuantizationFormat.None"/> and no master copies nothing changes
+        /// </summary>
+        internal void RestoreMaster(QuantizationFormat format, float[] values)
+        {
+            if (format == QuantizationFormat.None && values == null) return;
+            if (!Enum.IsDefined(format) || format == QuantizationFormat.None || values == null)
+                throw new System.IO.InvalidDataException("Master weights need a quantization format and the other way round");
+            if (!CanQuantize) throw new System.IO.InvalidDataException("The file holds master weights for values that are not quantized");
+            if (values.Length != Length) throw new System.IO.InvalidDataException($"Expected {Length} master weights but found {values.Length}");
+            if (Array.Exists(values, x => !float.IsFinite(x))) throw new System.IO.InvalidDataException("Invalid master weight");
+
+            master = values.Select(x => (Quad)x).ToArray();
+            quantization = format;
+            Round();
         }
 
         /// <summary>

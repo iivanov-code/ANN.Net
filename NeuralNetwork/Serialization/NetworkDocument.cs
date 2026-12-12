@@ -48,6 +48,15 @@ namespace ANN.Net.Serialization
         /// </summary>
         public List<DropoutDocument> Dropout { get; set; }
 
+        /// <summary>
+        /// Matrix networks saved with their optimizer state during quantization-aware training: the format the weight
+        /// matrices are rounded to and, per layer, the full-precision master copies of the weights (null for a layer
+        /// that is not rounded)
+        /// </summary>
+        public QuantizationFormat? Quantization { get; set; }
+
+        public List<float[]> MasterWeights { get; set; }
+
         public List<int> InputLayer { get; set; } = new List<int>();
 
         public List<List<int>> HiddenLayers { get; set; } = new List<List<int>>();

@@ -482,8 +482,10 @@ namespace ANN.Net
             switch (document.Kind)
             {
                 case NetworkKind.Layered:
-                    if (document.Matrix == true) return MatrixSerializer.RestoreDropout(Matrix.MatrixNetwork.FromNetwork(network), document.Dropout);
+                    if (document.Matrix == true)
+                        return MatrixSerializer.RestoreMaster(MatrixSerializer.RestoreDropout(Matrix.MatrixNetwork.FromNetwork(network), document.Dropout), document);
                     if (document.Dropout != null) throw new InvalidDataException("Only matrix networks have dropout");
+                    if (document.MasterWeights != null || document.Quantization != null) throw new InvalidDataException("Only matrix networks have master weights");
                     return network;
 
                 case NetworkKind.Graph:

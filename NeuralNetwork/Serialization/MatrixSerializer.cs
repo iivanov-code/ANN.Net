@@ -28,6 +28,12 @@ namespace ANN.Net.Serialization
             };
 
             List<MatrixLayer> layers = network.Layers;
+            if (SaveScope.OptimizerState && layers.Any(x => x.WeightOptimizer.MasterValues != null))
+            {
+                document.Quantization = layers.Select(x => x.WeightOptimizer.Quantization).First(x => x != QuantizationFormat.None);
+                document.MasterWeights = layers.Select(x => x.WeightOptimizer.MasterValues).ToList();
+            }
+
             if (layers.Any(x => x.Dropout != null))
             {
                 document.Dropout = layers.Take(layers.Count - 1)
@@ -99,6 +105,23 @@ namespace ANN.Net.Serialization
             }
 
             return document;
+        }
+
+        /// <summary>
+        /// Continues the quantization-aware training of a loaded matrix network from its saved master weights
+        /// </summary>
+        public static MatrixNetwork RestoreMaster(MatrixNetwork network, NetworkDocument document)
+        {
+            if (document.MasterWeights == null && document.Quantization == null) return network;
+            if (document.MasterWeights == null || document.Quantization == null || document.MasterWeights.Count != network.Layers.Count)
+                throw new System.IO.InvalidDataException("The master weights need a format and one entry per layer");
+
+            for (int l = 0; l < network.Layers.Count; l++)
+            {
+                if (document.MasterWeights[l] != null) network.Layers[l].WeightOptimizer.RestoreMaster(document.Quantization.Value, document.MasterWeights[l]);
+            }
+
+            return network;
         }
 
         /// <summary>

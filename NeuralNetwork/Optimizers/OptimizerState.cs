@@ -20,6 +20,16 @@ namespace ANN.Net.Optimizers
         public float[] Values { get; set; }
 
         /// <summary>
+        /// In quantization-aware training, the format the values are rounded to; otherwise None
+        /// </summary>
+        public Abstractions.Enums.QuantizationFormat Quantization { get; set; }
+
+        /// <summary>
+        /// In quantization-aware training, the full-precision master copies the steps change; null otherwise
+        /// </summary>
+        public float[] Master { get; set; }
+
+        /// <summary>
         /// The values of a restored state, checked against what the optimizer keeps
         /// </summary>
         public static float[] Checked(OptimizerState state, int count, bool hasStep)

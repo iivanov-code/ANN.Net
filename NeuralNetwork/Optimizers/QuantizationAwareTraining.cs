@@ -17,8 +17,10 @@ namespace ANN.Net
     /// uses one scale per neuron or filter, the scheme of compact networks, so a network trained this way computes the
     /// same with <c>NetworkCompactor.Compact(network, new CompactOptions { Precision = WeightPrecision.Int8 })</c>. It
     /// works for the networks whose optimizers hold whole tensors: matrix, convolutional, transformer, encoder-decoder,
-    /// recurrent and graph neural networks, and Word2Vec. The master copies are not saved with the network: a saved
-    /// network holds the rounded weights it computes with, and training continues from them once enabled again
+    /// recurrent and graph neural networks, and Word2Vec. A saved network holds the rounded weights it computes with;
+    /// saved with <c>SaveOptions.OptimizerState</c>, the file also holds the format and the master copies, so the loaded
+    /// network goes on training exactly as if it had not stopped. Saved without, training continues from the rounded
+    /// weights once enabled again
     /// </para>
     /// </summary>
     public static class QuantizationAwareTraining

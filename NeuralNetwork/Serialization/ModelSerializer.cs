@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Settings;
 using ANN.Net.Embeddings;
@@ -29,7 +30,8 @@ namespace ANN.Net
     {
         public const string FileExtension = "annm";
 
-        private const int Version = 1;
+        // 2 adds the master weights of quantization-aware training to the optimizer state; 1 still loads
+        private const int Version = 2;
         private static readonly byte[] Magic = Encoding.ASCII.GetBytes("ANNM");
 
         private const string TransformerKind = "Transformer";
@@ -141,6 +143,8 @@ namespace ANN.Net
                 writer.Write(state.Step ?? 0);
                 writer.Write(state.Values.Length);
                 writer.Write(MemoryMarshal.AsBytes(state.Values.AsSpan()));
+                writer.Write((byte)state.Quantization);
+                if (state.Quantization != QuantizationFormat.None) writer.Write(MemoryMarshal.AsBytes(state.Master.AsSpan()));
             }
         }
 
@@ -154,7 +158,7 @@ namespace ANN.Net
             {
                 Require(reader.ReadBytes(Magic.Length).AsSpan().SequenceEqual(Magic), "The file is not a model file");
                 int version = reader.ReadInt32();
-                Require(version == Version, $"Unsupported model file version {version}");
+                Require(version is 1 or Version, $"Unsupported model file version {version}");
                 bool optimizerState = reader.ReadBoolean();
                 int headerLength = reader.ReadInt32();
                 Require(headerLength > 0 && (!stream.CanSeek || headerLength <= stream.Length - stream.Position), "Invalid header length");
@@ -167,7 +171,7 @@ namespace ANN.Net
                 if (model is not T result)
                     throw new InvalidDataException($"The file holds a {document.Kind}, which is not a {typeof(T).Name}");
 
-                foreach (var (values, optimizer) in tensors) ReadTensor(reader, values(), optimizer, optimizerState);
+                foreach (var (values, optimizer) in tensors) ReadTensor(reader, values(), optimizer, optimizerState, version);
                 return result;
             }
             catch (EndOfStreamException exception)
@@ -361,7 +365,7 @@ namespace ANN.Net
         private static ReplayableRandom Resume(RandomDocument random) =>
             ReplayableRandom.Resume(Required(random, "random numbers").Seed, random.Draws);
 
-        private static void ReadTensor(BinaryReader reader, Span<Quad> values, ArrayOptimizer optimizer, bool optimizerState)
+        private static void ReadTensor(BinaryReader reader, Span<Quad> values, ArrayOptimizer optimizer, bool optimizerState, int version)
         {
             int length = reader.ReadInt32();
             Require(length == values.Length, $"Expected an array of {values.Length} values but found {length}");
@@ -386,7 +390,19 @@ namespace ANN.Net
             Require(count >= 0 && count <= values.Length * 3, "Invalid optimizer state");
             var state = new float[count];
             reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(state.AsSpan()));
-            optimizer.RestoreState(new OptimizerState { Step = step == 0 ? null : step, Values = state });
+            var restored = new OptimizerState { Step = step == 0 ? null : step, Values = state };
+            if (version >= 2)
+            {
+                restored.Quantization = (QuantizationFormat)reader.ReadByte();
+                Require(Enum.IsDefined(restored.Quantization), "Invalid quantization format");
+                if (restored.Quantization != QuantizationFormat.None)
+                {
+                    restored.Master = new float[values.Length];
+                    reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(restored.Master.AsSpan()));
+                }
+            }
+
+            optimizer.RestoreState(restored);
         }
 
         private static TValue Required<TValue>(TValue value, string what)
