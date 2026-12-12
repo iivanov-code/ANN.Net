@@ -145,37 +145,18 @@ namespace ANN.Net.Tests.Networks
         }
 
         /// <summary>
-        /// Runs the model in ONNX Runtime, with and without graph optimizations, and in ANN.Net's own importer when it
-        /// knows every operator (it does not know CumSum of causal linear attention, nor TopK and ScatterElements of
-        /// mixtures of experts); returns the optimized result. With <paramref name="importable"/> the
-        /// importer must run the model
+        /// Runs the model in ONNX Runtime, with and without graph optimizations, and in ANN.Net's own importer, and
+        /// returns the optimized result
         /// </summary>
-        private static (float[] Data, long[] Shape) Run(byte[] model, IReadOnlyDictionary<string, (float[] Data, long[] Shape)> inputs, bool importable)
+        private static (float[] Data, long[] Shape) Run(byte[] model, IReadOnlyDictionary<string, (float[] Data, long[] Shape)> inputs)
         {
             var result = RunSession(model, inputs);
             var plain = RunSession(model, inputs, optimize: false);
             AssertClose(result.Data, plain.Data, "ONNX Runtime without optimizations");
 
-            OnnxModel imported;
-            try
-            {
-                imported = OnnxImporter.Load(model);
-            }
-            catch (NotSupportedException) when (!importable)
-            {
-                return result;
-            }
-
+            OnnxModel imported = OnnxImporter.Load(model);
             var tensors = inputs.ToDictionary(x => x.Key, x => new OnnxTensor(x.Value.Data, x.Value.Shape.Select(d => (int)d).ToArray()), StringComparer.Ordinal);
-            OnnxTensor output;
-            try
-            {
-                output = imported.Run(tensors).Values.First();
-            }
-            catch (InvalidOperationException) when (!importable)
-            {
-                return result;
-            }
+            OnnxTensor output = imported.Run(tensors).Values.First();
 
             Assert.Equal(result.Shape.Select(x => (int)x), output.Shape);
             AssertClose(result.Data, output.Data, "the imported model");
@@ -215,14 +196,11 @@ namespace ANN.Net.Tests.Networks
             }
         }
 
-        private static bool UsesUnimportableOperators(TransformerSettings settings) =>
-            settings.FeedForwardType == FeedForwardType.MixtureOfExperts || (settings.Attention?.Algorithm == AttentionAlgorithm.Linear && settings.UseCausalMask);
-
         private static void AssertTransformer(TransformerNetwork network, int length, int batch, int seed, OnnxSequenceExportOptions options = null)
         {
             byte[] model = OnnxExporter.Export(network, options);
             float[][][] sequences = Sequences(batch, length, network.InputDimension, seed);
-            var output = Run(model, new Dictionary<string, (float[], long[])> { [options?.InputName ?? "input"] = Batch(sequences) }, !UsesUnimportableOperators(network.Settings));
+            var output = Run(model, new Dictionary<string, (float[], long[])> { [options?.InputName ?? "input"] = Batch(sequences) });
             AssertSameAsNetwork(b => network.Propagate(ToQuads(sequences[b])), batch, output, network.OutputDimension);
         }
 
@@ -344,7 +322,7 @@ namespace ANN.Net.Tests.Networks
             {
                 ["tokens"] = Batch(sequences),
                 ["attention_mask"] = (flags, new long[] { 3, length, length })
-            }, importable: true);
+            });
 
             AssertSameAsNetwork(b => network.Propagate(ToQuads(sequences[b]), AttentionMask.FromMatrix(allowed[b])), 3, output, network.OutputDimension);
         }
@@ -402,7 +380,6 @@ namespace ANN.Net.Tests.Networks
             Randomize(network.EnumerateTensors(), 13);
 
             byte[] model = OnnxExporter.Export(network);
-            bool importable = feedForward != FeedForwardType.MixtureOfExperts && attention.Algorithm != AttentionAlgorithm.Linear;
             foreach (var (sourceLength, targetLength, batch) in new[] { (1, 1, 2), (5, 3, 3), (9, 7, 2), (2, 7, 1), (9, 1, 1) })
             {
                 float[][][] sources = Sequences(batch, sourceLength, settings.SourceDimension, sourceLength);
@@ -411,7 +388,7 @@ namespace ANN.Net.Tests.Networks
                 {
                     ["source"] = Batch(sources),
                     ["decoder_input"] = Batch(targets)
-                }, importable);
+                });
 
                 AssertSameAsNetwork(b => network.Propagate(ToQuads(sources[b]), ToQuads(targets[b])), batch, output, settings.OutputDimension);
             }

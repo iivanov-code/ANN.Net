@@ -48,6 +48,7 @@ namespace ANN.Net.Onnx
                     return Recurrent(node, inputs);
                 default:
                     if (node.OpType.StartsWith("Reduce", StringComparison.Ordinal)) return One(Reduce(node, inputs, opset));
+                    if (RunIndexed(node, inputs) is OnnxTensor[] indexed) return indexed;
                     throw new NotSupportedException($"The ONNX operator {node.OpType} is not supported");
             }
         }

@@ -107,6 +107,32 @@ namespace ANN.Net.Tests.Networks
             AssertSameAsNetwork(network, OnnxExporter.ExportRecurrent(network), Batch(3, 6, 11));
         }
 
+        [Theory]
+        [MemberData(nameof(Stacks))]
+        public void Export_ConvertsBackToAnEqualNetwork(NeuronType cell, RecurrentDirection direction, int layers, bool softMax)
+        {
+            RecurrentNetwork network = Network(cell, direction, layers, softMax);
+
+            IRecurrentNetwork converted = OnnxImporter.ToRecurrentNetwork(OnnxImporter.Load(OnnxExporter.ExportRecurrent(network)));
+
+            Assert.Equal(direction, ((RecurrentNetwork)converted).Direction);
+            Assert.Equal(cell, ((RecurrentNetwork)converted).CellType);
+            foreach (Quad[][] sequence in Batch(3, 6, 21))
+            {
+                float[] expected = network.Propagate(sequence).SelectMany(v => v.Select(x => (float)x)).ToArray();
+                float[] actual = converted.Propagate(sequence).SelectMany(v => v.Select(x => (float)x)).ToArray();
+                OnnxExportTests.AssertClose(expected, actual, "the converted network");
+            }
+        }
+
+        [Fact]
+        public void ExportWithAttention_IsNotConvertedBack()
+        {
+            RecurrentNetwork network = Network(NeuronType.GRU, RecurrentDirection.Forward, 1, false, RecurrentAttentionType.Dot);
+
+            Assert.Throws<NotSupportedException>(() => OnnxImporter.ToRecurrentNetwork(OnnxImporter.Load(OnnxExporter.ExportRecurrent(network))));
+        }
+
         [Fact]
         public void SequenceExport_RoutesRecurrentNetworks()
         {
