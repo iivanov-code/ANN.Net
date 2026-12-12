@@ -933,41 +933,67 @@ model folds constants when it loads, drops intermediate values after their last 
 between runs, so one model can serve several threads at once.
 
 It reads every opset of the default ONNX domain, float, float16, bfloat16 and integer tensors, and these
-110 operators (`OnnxImporter.SupportedOperators`), with the attribute and input forms of each opset:
+120 operators (`OnnxImporter.SupportedOperators`), with the attribute and input forms of each opset:
 
 Abs, Acos, Acosh, Add, And, ArgMax, ArgMin, Asin, Asinh, Atan, Atanh, AveragePool, BatchNormalization,
-Cast, CastLike, Ceil, Celu, Clip, Concat, Constant, ConstantOfShape, Conv, ConvTranspose, Cos, Cosh,
-DequantizeLinear, Div, Dropout, Elu, Equal, Erf, Exp, Expand, Flatten, Floor, Gather, Gelu, Gemm,
-GlobalAveragePool, GlobalMaxPool, Greater, GreaterOrEqual, HardSigmoid, HardSwish, Identity,
-InstanceNormalization, IsInf, IsNaN, LayerNormalization, LeakyRelu, Less, LessOrEqual, Log, LogSoftmax,
-MatMul, Max, MaxPool, Mean, Min, Mish, Mod, Mul, Neg, Not, Or, PRelu, Pad, Pow, QuantizeLinear, Range,
+Cast, CastLike, Ceil, Celu, Clip, Concat, Constant, ConstantOfShape, Conv, ConvTranspose, Cos, Cosh, CumSum,
+DequantizeLinear, Div, Dropout, Elu, Equal, Erf, Exp, Expand, Flatten, Floor, Gather, GatherElements, Gelu, Gemm,
+GlobalAveragePool, GlobalMaxPool, Greater, GreaterOrEqual, GRU, HardSigmoid, HardSwish, Identity, If,
+InstanceNormalization, IsInf, IsNaN, LayerNormalization, LeakyRelu, Less, LessOrEqual, Log, LogSoftmax, Loop, LSTM,
+MatMul, Max, MaxPool, Mean, Min, Mish, Mod, Mul, Neg, Not, Or, Pad, Pow, PRelu, QuantizeLinear, Range,
 Reciprocal, ReduceL1, ReduceL2, ReduceLogSumExp, ReduceMax, ReduceMean, ReduceMin, ReduceProd, ReduceSum,
-ReduceSumSquare, Relu, Reshape, Resize, Round, Selu, Shape, Shrink, Sigmoid, Sign, Sin, Sinh, Size,
-Slice, Softmax, Softplus, Softsign, Split, Sqrt, Squeeze, Sub, Sum, Tan, Tanh, ThresholdedRelu, Tile,
-Transpose, Unsqueeze, Upsample, Where, Xor.
+ReduceSumSquare, Relu, Reshape, Resize, RNN, Round, Scan, ScatterElements, Selu, Shape, Shrink, Sigmoid, Sign,
+Sin, Sinh, Size, Slice, Softmax, Softplus, Softsign, Split, Sqrt, Squeeze, Sub, Sum, Tan, Tanh, ThresholdedRelu,
+Tile, TopK, Transpose, Unsqueeze, Upsample, Where, Xor.
 
-Convolutions and pools are 1-D or 2-D, with strides, dilations, paddings, `auto_pad`, groups
-(depthwise included) and `ceil_mode`. `Resize` covers the nearest and linear modes. A model with other
-operators, control flow (`If`, `Loop`, `Scan`), recurrent operators (`LSTM`, `GRU`) or external weight
-files fails to load with a `NotSupportedException` that names what is missing. Every operator is tested
-against ONNX Runtime, and every model the exporter writes is imported again and compared.
+- Convolutions and pools have any number of spatial axes (1-D, 2-D, 3-D and more), with strides, dilations,
+  paddings, `auto_pad`, groups (depthwise included) and `ceil_mode`. `Resize` covers the nearest and linear modes.
+- `LSTM`, `GRU` and `RNN` follow the specification: forward, reverse and bidirectional, `layout` 0 and 1, `clip`,
+  every activation with its alpha and beta, GRU's `linear_before_reset` 0 and 1, LSTM peepholes and
+  `input_forget`, and the optional `sequence_lens`, initial states and outputs.
+- `If`, `Loop` and `Scan` run their subgraphs, which see the values of the graphs around them (`Scan` of operator
+  sets before 9 is not supported).
+- `TopK` keeps the lower index first among equal values; `ScatterElements` takes every reduction.
+
+Large models keep their weights in separate files (external data). `Load(path)` finds them next to the model;
+`Load(bytes, directory)` and `Load(stream, directory)` name the directory. A location must be a relative path inside
+that directory: absolute paths, `..`, links that lead outside it and offsets or lengths outside the file are refused.
+
+A model with any other operator fails to load with a `NotSupportedException` that names what is missing. Every
+operator is tested against ONNX Runtime, and every model the exporter writes is imported again and compared.
 
 ### Training an imported network
 
-`OnnxImporter.ToMatrixNetwork` turns an imported multilayer perceptron into a matrix network (see
-[Matrix networks](#matrix-networks)) that keeps training with ANN.Net. It accepts chains of `Gemm`, or
-`MatMul` with a bias `Add`, each followed by an optional `Relu`, `Sigmoid`, `Tanh`, `Softplus`, `Softsign`,
-`Atan`, `Sin` or `LeakyRelu` (slope 0.01 or 0.25), with `Flatten`, `Identity` and `Dropout` anywhere,
-which is what PyTorch writes for `nn.Sequential` of `nn.Linear` layers. Networks written by
-`OnnxExporter` convert back too.
+Three converters turn an imported model into a network that keeps training with ANN.Net, saves and loads. Each takes
+the optimizer and, optionally, the loss (by default the one that fits the output); what a network cannot compute is
+refused with a `NotSupportedException` that names the node.
 
 ```csharp
-IMatrixNetwork network = OnnxImporter.ToMatrixNetwork(model, OptimizerTypes.Adam, LossFunctionTypes.CrossEntropy);
-network.TrainBatch(inputs, targets);
+IMatrixNetwork mlp = OnnxImporter.ToMatrixNetwork(model, OptimizerTypes.Adam, LossFunctionTypes.CrossEntropy);
+IConvolutionalNetwork cnn = OnnxImporter.ToConvolutionalNetwork(model);
+IRecurrentNetwork rnn = OnnxImporter.ToRecurrentNetwork(model);
+mlp.TrainBatch(inputs, targets);
 ```
 
-The soft-max of matrix networks divides the outputs by their sum instead of exponentiating them, so a
-model that ends in ONNX `Softmax` does not convert: export the logits instead.
+- **`ToMatrixNetwork`** (see [Matrix networks](#matrix-networks)): chains of `Gemm`, or `MatMul` with a bias `Add`,
+  each followed by an optional activation, with `Flatten`, `Reshape` or `Squeeze` to [batch, features], `Identity`
+  and `Dropout` anywhere, which is what PyTorch writes for `nn.Sequential` of `nn.Linear` layers.
+  `BatchNormalization` after a layer is folded into its weights. Activations are single nodes (`Relu`, `Sigmoid`,
+  `Tanh`, `Softplus`, `Softsign`, `Atan`, `Sin`, `LeakyRelu`, `HardSigmoid`, `Gelu` with tanh, `PRelu` with one
+  slope, `Shrink`) or small graphs that compute one, such as SiLU (`x * Sigmoid(x)`), x − tanh(x) and the tanh form
+  of GELU. A final `Softmax` becomes the exponential soft-max.
+- **`ToConvolutionalNetwork`** (see [Convolutional networks](#convolutional-networks)): NCHW images, 1-D signals or a
+  flat input reshaped to an image; `Conv` (grouped, depthwise, dilated), `ConvTranspose`, `BatchNormalization`,
+  max and average pools, global pools, `Resize`/`Upsample` by whole factors, the flattening of PyTorch and of
+  Keras (channels-last, whose next dense layer is reordered), dense layers and the residual blocks that
+  `ResidualBlockLayer` builds. Strides and paddings must be the same along rows and columns.
+- **`ToRecurrentNetwork`** (see [Recurrent networks](#recurrent-networks-lstm-and-gru)): stacked ONNX `LSTM` (with
+  peepholes), `GRU` and `RNN` (tanh) layers of one cell, direction and hidden size, forward, reverse or
+  bidirectional, with the reshapes and transposes PyTorch writes around them, zero initial states, and a dense
+  output layer at every step with an optional `Softmax`. GRUs need `linear_before_reset` 0, which PyTorch and
+  Keras do not write by default. A model must output every step; models that keep only the last state are refused.
+
+Networks written by `OnnxExporter` convert back too.
 
 ## Transformer
 
@@ -1187,6 +1213,7 @@ network.Propagate(graph);
 network.Backpropagate(targets);                  // a target per node, null for nodes without a label
 network.TrainBatch(graphs, graphTargets);        // many graphs on all processors, e.g. molecules
 ModelSerializer.Save(network, "gnn.annm", new SaveOptions { OptimizerState = true });
+OnnxExporter.ExportGraphNeural(network, "gnn.onnx");   // inputs: node features and an adjacency matrix
 ```
 
 Repeated edges count once and edges from a node to itself are ignored. Nodes whose target is null add neither error nor
@@ -1299,8 +1326,9 @@ On 4 cores, with 64 inputs, 128 hidden units, 10 soft-max outputs and sequences 
 | `LSTM` | 100,106 | 1.83 ms | 3.94 ms | 67.0 ms (2.09 ms) |
 
 `LSTM`, `LSTMPeepHole` and `GRU` layers cannot be put into `BuildFFN`; it throws and points to `BuildRecurrent`.
-Recurrent networks save and load with `ModelSerializer` (see [Saving and loading](#saving-and-loading)); they cannot
-be compacted, exported to ONNX or put into nested networks yet, and a network must not be used by several threads at once (`TrainBatch` uses its own copies).
+Recurrent networks save and load with `ModelSerializer` (see [Saving and loading](#saving-and-loading)) and export
+to ONNX with `OnnxExporter.ExportRecurrent` (see [ONNX export](#onnx-export)); they cannot be compacted or put into
+nested networks yet, and a network must not be used by several threads at once (`TrainBatch` uses its own copies).
 
 ## Neuron network
 
@@ -1433,7 +1461,7 @@ and hands them to `BackpropagateGradient` of the network inside, which trains it
 inputs (through the normalization and soft-max of the inner network). Any class implementing `IVectorNetwork` can be
 a node too. Rules: the nodes must not form a cycle, every node needs its own network, and nodes that feed no output
 are left out. Nested networks save and load with `NetworkSerializer` when every node can be saved (transformers
-cannot yet); they cannot be compacted or exported to ONNX yet.
+cannot yet); they export to ONNX when every node can (transformer nodes cannot), and cannot be compacted yet.
 
 ### Variational autoencoders
 
@@ -1526,7 +1554,7 @@ IReadOnlyList<int> chosen = moe.LastExperts;                  // and LastGates, 
 
 The network trains one input at a time, so the shares fᵢ of its load balancing loss are running averages over about
 the last 100 inputs. It is an `INetwork` and an `IVectorNetwork`: it saves and loads (also inside nested networks)
-when the gate and the experts can, and sits inside nested networks; it cannot be compacted or exported to ONNX yet.
+when the gate and the experts can, sits inside nested networks and exports to ONNX; it cannot be compacted yet.
 The tests check the gradients against finite differences, that only the chosen experts learn, that the gate learns to
 send two regions of the input with different rules to different experts (99% of the inputs go to an expert of their
 own region), and that load balancing spreads the inputs again when the gate starts out sending all of them to one
