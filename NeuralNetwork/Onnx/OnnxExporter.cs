@@ -56,6 +56,90 @@ namespace ANN.Net
     {
         public const string FileExtension = "onnx";
 
+        /// <summary>
+        /// Encodes a transformer of <c>NetworkFactory.BuildTransformer</c> as an ONNX model (opset 17) that computes what
+        /// its <see cref="ISequenceNetwork.Propagate"/> computes when it is not training (no dropout). The input
+        /// <see cref="OnnxSequenceExportOptions.InputName"/> ("input") is a float tensor [batch, sequence, InputDimension]
+        /// and the output <see cref="OnnxSequenceExportOptions.OutputName"/> ("output") a float tensor
+        /// [batch, sequence, OutputDimension], the soft-max of every position for a soft-max network. The batch size and
+        /// the sequence length (1 to MaxSequenceLength) are open; every sequence of a batch has the same length. Every
+        /// attention setting exports: grouped-query and multi-query attention, sinusoidal, rotary, ALiBi and relative (T5)
+        /// positions, causal masks, sliding windows, BigBird sparse patterns, latent attention with or without its rotary
+        /// part, and the standard, memory-efficient and linear algorithms; with layer or RMS normalization and matrix,
+        /// gated, neuron-graph or mixture-of-experts feed-forward layers. Masks passed to
+        /// <see cref="IMaskedSequenceNetwork.Propagate(Quad[][], AttentionMask)"/> are not part of the model; set
+        /// <see cref="OnnxSequenceExportOptions.AttentionMaskName"/> for an input that takes their place
+        /// </summary>
+        /// <remarks>A recurrent network is exported as <see cref="ExportRecurrent(IRecurrentNetwork, OnnxExportOptions)"/>
+        /// exports it, with the names, graph name and weight precision of <paramref name="options"/></remarks>
+        /// <exception cref="NotSupportedException">The network is neither a transformer nor a recurrent network of ANN.Net,
+        /// it has linear attention and the options ask for a mask input, or it is recurrent and the options ask for a mask
+        /// input</exception>
+        public static byte[] Export(ISequenceNetwork network, OnnxSequenceExportOptions options = null)
+        {
+            ArgumentNullException.ThrowIfNull(network);
+            options ??= new OnnxSequenceExportOptions();
+            if (network is IRecurrentNetwork recurrent)
+            {
+                if (options.AttentionMaskName != null)
+                    throw new NotSupportedException("Recurrent networks take no attention mask, so their models cannot have a mask input");
+
+                return ExportRecurrent(recurrent, new OnnxExportOptions
+                {
+                    InputName = options.InputName, OutputName = options.OutputName, GraphName = options.GraphName, WeightPrecision = options.WeightPrecision
+                });
+            }
+
+            if (network is not Transformers.TransformerNetwork transformer)
+                throw new NotSupportedException($"A {network.GetType().Name} cannot be exported to ONNX as a transformer");
+
+            return TransformerOnnxBuilder.Build(transformer, options);
+        }
+
+        public static void Export(ISequenceNetwork network, string filePath, OnnxSequenceExportOptions options = null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(filePath);
+            File.WriteAllBytes(filePath, Export(network, options));
+        }
+
+        public static void Export(ISequenceNetwork network, Stream stream, OnnxSequenceExportOptions options = null)
+        {
+            ArgumentNullException.ThrowIfNull(stream);
+            stream.Write(Export(network, options));
+        }
+
+        /// <summary>
+        /// Encodes an encoder-decoder transformer of <c>NetworkFactory.BuildEncoderDecoder</c> as an ONNX model (opset
+        /// 17) that computes what its <see cref="IEncoderDecoderNetwork.Propagate"/> computes when it is not training.
+        /// The inputs are <see cref="OnnxSequenceExportOptions.SourceName"/> ("source"), a float tensor
+        /// [batch, source sequence, SourceDimension], and <see cref="OnnxSequenceExportOptions.DecoderInputName"/>
+        /// ("decoder_input"), a float tensor [batch, target sequence, DecoderInputDimension]; the output
+        /// <see cref="OnnxSequenceExportOptions.OutputName"/> ("output") is a float tensor
+        /// [batch, target sequence, OutputDimension]. The batch size and both lengths (up to MaxSourceLength and
+        /// MaxTargetLength) are open. The attention settings export as for a transformer; the decoder's self-attention is
+        /// causal and its cross-attention sees the whole encoded source
+        /// </summary>
+        public static byte[] Export(IEncoderDecoderNetwork network, OnnxSequenceExportOptions options = null)
+        {
+            ArgumentNullException.ThrowIfNull(network);
+            if (network is not Transformers.EncoderDecoderNetwork encoderDecoder)
+                throw new NotSupportedException($"A {network.GetType().Name} cannot be exported to ONNX as an encoder-decoder transformer");
+
+            return TransformerOnnxBuilder.Build(encoderDecoder, options ?? new OnnxSequenceExportOptions());
+        }
+
+        public static void Export(IEncoderDecoderNetwork network, string filePath, OnnxSequenceExportOptions options = null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(filePath);
+            File.WriteAllBytes(filePath, Export(network, options));
+        }
+
+        public static void Export(IEncoderDecoderNetwork network, Stream stream, OnnxSequenceExportOptions options = null)
+        {
+            ArgumentNullException.ThrowIfNull(stream);
+            stream.Write(Export(network, options));
+        }
+
 
         public static void Export(INetwork network, string filePath, OnnxExportOptions options = null)
         {

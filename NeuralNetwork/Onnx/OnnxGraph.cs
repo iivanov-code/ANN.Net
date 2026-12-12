@@ -22,6 +22,8 @@ namespace ANN.Net.Onnx
         private const int Int8Type = 3;
         private const int Float16Type = 10;
 
+        public const int DoubleType = 11;
+
         private const int AttributeFloat = 1;
         private const int AttributeInt = 2;
         private const int AttributeString = 3;
@@ -91,6 +93,11 @@ namespace ANN.Net.Onnx
             string name = Name(prefix);
             initializers.Add(w => WriteTensor(w, name, dataType, raw, dims));
             return name;
+        }
+
+        public string DoubleTensor(string prefix, double[] values, params long[] dims)
+        {
+            return RawTensor(prefix, DoubleType, MemoryMarshal.AsBytes(values.AsSpan()).ToArray(), dims);
         }
 
         public string Int64Tensor(string prefix, long[] values, params long[] dims)
@@ -244,6 +251,32 @@ namespace ANN.Net.Onnx
         /// </summary>
         public byte[] ToModel(string graphName, IEnumerable<(string Name, OnnxDimension[] Dims)> inputs, IEnumerable<(string Name, OnnxDimension[] Dims)> outputs,
                               long opset, string docString)
+            => ToModel(graphName, docString, opset, inputs.Select(FloatInfo), outputs.Select(FloatInfo));
+
+        private static ValueInfo FloatInfo((string Name, OnnxDimension[] Dims) value)
+            => new ValueInfo(value.Name, FloatType, value.Dims.Select(d => new Dimension(d.Size, d.Symbol)).ToArray());
+
+        /// <summary>
+        /// A dimension of a graph input or output: a fixed <paramref name="Size"/>, or a named open one when
+        /// <paramref name="Symbol"/> is set; inputs that share a symbol must have the same size
+        /// </summary>
+        internal readonly record struct Dimension(long Size, string Symbol)
+        {
+            public static Dimension Open(string symbol) => new Dimension(-1, symbol);
+
+            public static Dimension Fixed(long size) => new Dimension(size, null);
+        }
+
+        /// <summary>
+        /// A graph input or output: its name, element type and dimensions
+        /// </summary>
+        internal sealed record ValueInfo(string Name, int DataType, IReadOnlyList<Dimension> Dimensions);
+
+        /// <summary>
+        /// Encodes the model with the given inputs and outputs, whose open dimensions have names, for operator set
+        /// <paramref name="opset"/>
+        /// </summary>
+        public byte[] ToModel(string graphName, string docString, long opset, IEnumerable<ValueInfo> inputs, IEnumerable<ValueInfo> outputs)
         {
             var model = new ProtoWriter();
             model.Int64(1, opset >= 19 ? 9 : opset >= 15 ? 8 : IrVersion)
@@ -255,8 +288,8 @@ namespace ANN.Net.Onnx
                      graph.String(2, graphName);
                      foreach (var initializer in initializers) graph.Message(5, initializer);
                      if (!string.IsNullOrEmpty(docString)) graph.String(10, docString);
-                     foreach (var (name, dims) in inputs) graph.Message(11, v => WriteValueInfo(v, name, dims));
-                     foreach (var (name, dims) in outputs) graph.Message(12, v => WriteValueInfo(v, name, dims));
+                     foreach (ValueInfo input in inputs) graph.Message(11, v => WriteValueInfo(v, input));
+                     foreach (ValueInfo output in outputs) graph.Message(12, v => WriteValueInfo(v, output));
                  })
                  .Message(8, set => set.String(1, string.Empty).Int64(2, opset));
 
@@ -273,15 +306,18 @@ namespace ANN.Net.Onnx
         /// </summary>
         public string Int64s(string prefix, params long[] values) => Int64Tensor(prefix, values, values.Length);
 
-        private static void WriteValueInfo(ProtoWriter w, string name, OnnxDimension[] dims)
+        private static void WriteValueInfo(ProtoWriter w, ValueInfo info)
         {
-            w.String(1, name);
+            w.String(1, info.Name);
             w.Message(2, type => type.Message(1, tensor =>
             {
-                tensor.Int64(1, FloatType);
+                tensor.Int64(1, info.DataType);
                 tensor.Message(2, shape =>
                 {
-                    foreach (OnnxDimension dim in dims) shape.Message(1, d => _ = dim.Symbol != null ? d.String(2, dim.Symbol) : d.Int64(1, dim.Size));
+                    foreach (Dimension dimension in info.Dimensions)
+                    {
+                        shape.Message(1, d => _ = dimension.Symbol != null ? d.String(2, dimension.Symbol) : d.Int64(1, dimension.Size));
+                    }
                 });
             }));
         }

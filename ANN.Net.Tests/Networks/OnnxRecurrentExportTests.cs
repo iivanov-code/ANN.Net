@@ -107,6 +107,16 @@ namespace ANN.Net.Tests.Networks
             AssertSameAsNetwork(network, OnnxExporter.ExportRecurrent(network), Batch(3, 6, 11));
         }
 
+        [Fact]
+        public void SequenceExport_RoutesRecurrentNetworks()
+        {
+            RecurrentNetwork network = Network(NeuronType.LSTM, RecurrentDirection.Both, 2, true, RecurrentAttentionType.General);
+
+            byte[] model = OnnxExporter.Export((ISequenceNetwork)network, new OnnxSequenceExportOptions { InputName = "tokens", OutputName = "scores" });
+
+            AssertSameAsNetwork(network, model, Batch(2, 5, 13), "tokens");
+        }
+
         [Theory]
         [MemberData(nameof(Attentions))]
         public void EveryAttention_MatchesPropagate(RecurrentAttentionType attention, NeuronType cell, RecurrentDirection direction, bool softMax)

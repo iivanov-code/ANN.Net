@@ -80,6 +80,14 @@ namespace ANN.Net.Transformers
 
         public MultiHeadAttention CrossAttention => this.crossAttention;
 
+        internal INormalization SelfAttentionNormalization => this.selfAttentionNormalization;
+
+        internal INormalization CrossAttentionNormalization => this.crossAttentionNormalization;
+
+        internal INormalization FeedForwardNormalization => this.feedForwardNormalization;
+
+        internal IFeedForwardNetwork FeedForward => this.feedForward;
+
         public Quad[][] Propagate(Quad[][] inputs, Quad[][] memory)
         {
             Quad[][] attended = this.selfAttention.Propagate(this.selfAttentionNormalization.Propagate(inputs));

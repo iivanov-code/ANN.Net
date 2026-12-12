@@ -94,6 +94,18 @@ namespace ANN.Net.Transformers
 
         internal IReadOnlyList<TransformerDecoderBlock> DecoderBlocks => this.decoderBlocks;
 
+        internal LinearProjection SourceProjection => this.sourceProjection;
+
+        internal LinearProjection DecoderInputProjection => this.decoderInputProjection;
+
+        internal IReadOnlyList<TransformerEncoderBlock> EncoderBlocks => this.encoderBlocks;
+
+        internal INormalization MemoryNormalization => this.memoryNormalization;
+
+        internal INormalization OutputNormalization => this.outputNormalization;
+
+        internal LinearProjection OutputProjection => this.outputProjection;
+
         /// <summary>
         /// Every trainable tensor and dropout, in a fixed order; see <see cref="ReplicaContext.ForEnumeration"/>
         /// </summary>
