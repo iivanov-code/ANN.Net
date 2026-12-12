@@ -183,7 +183,7 @@ namespace ANN.Net.Transformers
         /// <summary>
         /// BigBird: neighbouring blocks, global blocks (both ways) and random blocks of the query's block
         /// </summary>
-        private bool SparseAllows(int query, int key, int keyLength)
+        internal bool SparseAllows(int query, int key, int keyLength)
         {
             int queryBlock = query / SparseBlockSize, keyBlock = key / SparseBlockSize;
             if (Math.Abs(queryBlock - keyBlock) <= (SparseWindowBlocks - 1) / 2) return true;

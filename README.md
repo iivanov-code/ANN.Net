@@ -782,6 +782,18 @@ session = ort.InferenceSession("my-network.onnx")
 outputs = session.run(None, {"input": np.array([[0.5, -1.0]], dtype=np.float32)})[0]
 ```
 
+Transformers and encoder-decoder transformers export as well (opset 17), with every attention setting:
+grouped-query and multi-query heads, sinusoidal, rotary, ALiBi and T5 positions, causal masks, sliding windows,
+BigBird sparse blocks, latent attention, and the standard, memory-efficient and linear (Performer) algorithms.
+Sequences are `[batch, sequence, features]` with an open batch size and length up to the maximum; tables that depend
+on positions are written for the longest sequence and cut to the length at run time.
+
+```csharp
+OnnxExporter.Export(transformer, "lm.onnx");      // "input" [batch, sequence, inputs] -> "output" [batch, sequence, outputs]
+OnnxExporter.Export(transformer, "prefix-lm.onnx", new OnnxSequenceExportOptions { AttentionMaskName = "attention_mask" });
+OnnxExporter.Export(encoderDecoder, "translate.onnx");   // "source" and "decoder_input" -> "output"
+```
+
 ## ONNX import
 
 `OnnxImporter` loads ONNX models, such as those exported from PyTorch, Keras/TensorFlow or
