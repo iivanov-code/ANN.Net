@@ -23,7 +23,8 @@ namespace ANN.Net
         internal OnnxModel(OnnxGraphDefinition graph)
         {
             this.graph = graph;
-            string[] unsupported = graph.Nodes.Where(x => !(x.Domain is "" or "ai.onnx") || !OnnxOperators.IsSupported(x.OpType))
+            // recurrent operators load for OnnxImporter.ToRecurrentNetwork even where the interpreter does not run them
+            string[] unsupported = graph.Nodes.Where(x => !(x.Domain is "" or "ai.onnx") || !(OnnxOperators.IsSupported(x.OpType) || OnnxRecurrentConverter.Converts(x.OpType)))
                                                .Select(x => x.Domain is "" or "ai.onnx" ? x.OpType : $"{x.Domain}.{x.OpType}")
                                                .Distinct()
                                                .ToArray();

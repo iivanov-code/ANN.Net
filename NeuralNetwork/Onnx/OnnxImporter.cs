@@ -41,14 +41,87 @@ namespace ANN.Net
         /// <summary>
         /// Converts an imported multilayer perceptron, as PyTorch and Keras export it, into a matrix network that can be
         /// trained further: a chain of Gemm layers, or MatMul layers with an optional bias Add, each followed by an
-        /// optional Relu, Sigmoid, Tanh, Softplus, Softsign, Atan, Sin or LeakyRelu (slope 0.01 or 0.25), with an optional
-        /// Softmax at the end and Flatten, Identity or Dropout anywhere. Other graphs throw <see cref="NotSupportedException"/>
+        /// optional BatchNormalization (folded into the layer's weights) and an optional activation, with an optional
+        /// Softmax at the end and Flatten, Identity or Dropout anywhere. Reshape and Squeeze convert where they only
+        /// flatten to [batch, features], also with shapes computed from Shape nodes as x.view(x.size(0), -1) exports.
+        /// The activations are Relu, Sigmoid, Tanh, Softplus, Softsign, Atan, Sin, LeakyRelu and PRelu (slope 0.01 or
+        /// 0.25), HardSigmoid (alpha 1/6), Gelu with the tanh approximation and Shrink, or any graph of elementwise nodes
+        /// that computes an activation of ANN.Net, such as x * Sigmoid(x) for SWISH. Other graphs throw
+        /// <see cref="NotSupportedException"/>
         /// </summary>
         public static IMatrixNetwork ToMatrixNetwork(OnnxModel model, OptimizerTypes optimizer = OptimizerTypes.Adam,
                                                      LossFunctionTypes lossType = LossFunctionTypes.Squared)
         {
             ArgumentNullException.ThrowIfNull(model);
             return OnnxDenseConverter.Convert(model, optimizer, lossType);
+        }
+
+        /// <summary>
+        /// Converts an imported convolutional network, as PyTorch and Keras (tf2onnx) export it in NCHW layout, into a
+        /// convolutional network that can be trained further. The input is [batch, channels, height, width],
+        /// [batch, channels, length] for 1-D convolutions, or [batch, values] reshaped to an image (as
+        /// <see cref="OnnxExporter"/> writes it). These convert:
+        /// <list type="bullet">
+        /// <item>Conv with an optional bias, also grouped, dilated and 1-D, with the same stride, padding and dilation for
+        /// rows and columns (1-D convolutions may differ); ConvTranspose without groups and dilation</item>
+        /// <item>BatchNormalization with its scale, bias, running mean and variance, epsilon and momentum; after a fully
+        /// connected layer it is folded into the weights</item>
+        /// <item>MaxPool and AveragePool (count_include_pad only without padding), GlobalAveragePool, GlobalMaxPool over a
+        /// square image, ReduceMean and ReduceMax over all positions, Resize and Upsample by whole factors (nearest, or
+        /// linear with half-pixel centers)</item>
+        /// <item>Asymmetric pads and auto_pad where they give the same windows as equal padding at both ends</item>
+        /// <item>Flatten, and Reshape, Squeeze and Unsqueeze that keep the batch first, also with shapes computed from
+        /// Shape nodes; a Reshape from flat values to an image becomes a reshape layer. A Transpose to channels last
+        /// followed by a flattening, as Keras flattens, reorders the weights of the next layer</item>
+        /// <item>Gemm, or MatMul with an optional bias Add, on flattened values</item>
+        /// <item>The activations of <see cref="ToMatrixNetwork"/> plus HardSigmoid, Gelu with the tanh approximation,
+        /// PRelu with one slope and Shrink, each after a layer with weights, a batch normalization or a residual
+        /// block; an activation that never decreases may also follow max pooling</item>
+        /// <item>A residual Add whose branches are what <c>ResidualBlockSettings</c> builds: conv 3x3 → batch norm →
+        /// activation → conv 3x3 → batch norm, added to the input or to conv 1x1 → batch norm, then the same activation.
+        /// Convolutions with a bias instead of batch normalization, as PyTorch exports them, convert as well</item>
+        /// <item>Dropout, which becomes a dropout layer, Identity, and Softmax over all values at the end</item>
+        /// </list>
+        /// Anything else throws <see cref="NotSupportedException"/> naming the node. The network starts with
+        /// <see cref="ITrainingMode.Training"/> false, so batch normalization uses its running averages as the model
+        /// does; set it to true to train with the statistics of every image
+        /// </summary>
+        /// <param name="optimizer">The optimizer of every weight</param>
+        /// <param name="lossType">Convolutional networks train soft-max outputs with <see cref="LossFunctionTypes.CrossEntropy"/>
+        /// and other outputs with <see cref="LossFunctionTypes.Squared"/>; null takes the one that fits the model, another
+        /// value throws <see cref="ArgumentException"/></param>
+        public static IConvolutionalNetwork ToConvolutionalNetwork(OnnxModel model, OptimizerTypes optimizer = OptimizerTypes.Adam, LossFunctionTypes? lossType = null)
+        {
+            ArgumentNullException.ThrowIfNull(model);
+            return OnnxConvolutionalConverter.Convert(model, optimizer, lossType);
+        }
+
+        /// <summary>
+        /// Converts an imported recurrent network, as PyTorch and Keras (tf2onnx) export it, into a recurrent network
+        /// that can be trained further. The input is [steps, batch, features], or [batch, steps, features] with a
+        /// Transpose in front of the first layer; the network reads one sequence at a time. These convert:
+        /// <list type="bullet">
+        /// <item>LSTM (also with peepholes), GRU with linear_before_reset 0 and RNN with Tanh, forward, reverse or
+        /// bidirectional, with their default activations, and with zero or no initial states (also zeros built with
+        /// Shape and ConstantOfShape for the batch size)</item>
+        /// <item>Stacks of them with the same cell, direction and hidden size, joined by the Squeeze, Transpose and
+        /// Reshape nodes that keep every step's hidden vectors together (both directions side by side)</item>
+        /// <item>An output layer at every step: MatMul with an optional bias Add, or Gemm, then an optional Softmax over
+        /// the outputs. A model that ends with its recurrent layers gets an output layer that passes them on</item>
+        /// </list>
+        /// The gates are mapped from the ONNX order (LSTM i, o, f, c; GRU z, r, h) and the two ONNX biases are added.
+        /// Anything else throws <see cref="NotSupportedException"/> naming the node, among them GRU with
+        /// linear_before_reset 1 (the default of PyTorch and of Keras with reset_after), other activations, clip,
+        /// input_forget, sequence_lens, non-zero initial states, and reading the last hidden or cell state
+        /// </summary>
+        /// <param name="optimizer">The optimizer of every weight</param>
+        /// <param name="lossType">Recurrent networks train soft-max outputs with <see cref="LossFunctionTypes.CrossEntropy"/>
+        /// and other outputs with <see cref="LossFunctionTypes.Squared"/>; null takes the one that fits the model, another
+        /// value throws <see cref="ArgumentException"/></param>
+        public static IRecurrentNetwork ToRecurrentNetwork(OnnxModel model, OptimizerTypes optimizer = OptimizerTypes.Adam, LossFunctionTypes? lossType = null)
+        {
+            ArgumentNullException.ThrowIfNull(model);
+            return OnnxRecurrentConverter.Convert(model, optimizer, lossType);
         }
     }
 }

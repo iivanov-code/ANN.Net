@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Linq;
 using ANN.Net.Abstractions.Enums;
 
 namespace ANN.Net.Onnx
@@ -87,6 +89,72 @@ namespace ANN.Net.Onnx
                     // SoftMax and BReLU are no per-neuron activations, so no network has neurons with them
                     throw new NotSupportedException($"The {activation} activation cannot be exported to ONNX");
             }
+        }
+
+        /// <summary>
+        /// The ANN.Net activation an imported ONNX node computes: Relu, Sigmoid, Tanh, Softplus, Softsign, Atan, Sin,
+        /// LeakyRelu and PRelu with the slope 0.01 or 0.25, HardSigmoid with alpha 1/6 and beta 0.5, Gelu with the tanh
+        /// approximation, and Shrink as soft or hard shrink with lambd 0.5. Null, with the reason, for anything else
+        /// </summary>
+        public static ActivationTypes? Import(OnnxNode node, IReadOnlyDictionary<string, OnnxTensor> constants, out string reason)
+        {
+            reason = null;
+            switch (node.OpType)
+            {
+                case "Relu": return ActivationTypes.RELU;
+                case "Sigmoid": return ActivationTypes.Sigmoid;
+                case "Tanh": return ActivationTypes.HyperbolicTangens;
+                case "Softplus": return ActivationTypes.SoftPlus;
+                case "Softsign": return ActivationTypes.SoftSign;
+                case "Atan": return ActivationTypes.ArcusTangens;
+                case "Sin": return ActivationTypes.Sinusoid;
+                case "LeakyRelu":
+                    return Slope(OnnxConversion.Float(node, "alpha", 0.01f), out reason);
+                case "PRelu":
+                    if (node.Inputs.Count < 2 || !constants.TryGetValue(node.Inputs[1], out OnnxTensor slopes) || !slopes.IsFloat || slopes.Length == 0
+                        || slopes.Data.Any(x => x != slopes.Data[0]))
+                    {
+                        reason = "only PRelu with one constant slope for all values has a matching activation";
+                        return null;
+                    }
+
+                    return Slope(slopes.Data[0], out reason);
+                case "HardSigmoid":
+                    float alpha = OnnxConversion.Float(node, "alpha", 0.2f), beta = OnnxConversion.Float(node, "beta", 0.5f);
+                    if (Math.Abs(alpha - ActivationFunctions.HardSigmoidActivation.Slope) <= 1e-7f && beta == ActivationFunctions.HardSigmoidActivation.Offset)
+                        return ActivationTypes.HardSigmoid;
+                    reason = $"only HardSigmoid with alpha 1/6 and beta 0.5 matches the hard sigmoid of ANN.Net, not alpha {alpha} and beta {beta}";
+                    return null;
+                case "Gelu":
+                    if (OnnxConversion.String(node, "approximate", "none") == "tanh") return ActivationTypes.GELU;
+                    reason = "ANN.Net computes GELU with the tanh approximation; export Gelu with approximate = \"tanh\"";
+                    return null;
+                case "Shrink":
+                    float lambd = OnnxConversion.Float(node, "lambd", 0.5f), bias = OnnxConversion.Float(node, "bias", 0f);
+                    if (lambd == ActivationFunctions.SoftShrinkActivation.DefaultLambda && bias == lambd) return ActivationTypes.SoftShrink;
+                    if (lambd == ActivationFunctions.HardShrinkActivation.DefaultLambda && bias == 0) return ActivationTypes.HardShrink;
+                    reason = "only Shrink with lambd 0.5 and bias 0.5 (soft) or 0 (hard) has a matching activation";
+                    return null;
+                default:
+                    reason = "it has no matching activation";
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// Whether the activation never decreases, so that it gives the same values before and after max pooling
+        /// </summary>
+        public static bool IsMonotonic(ActivationTypes activation) => activation is ActivationTypes.RELU or ActivationTypes.LeakyRELU or ActivationTypes.ParametricRELU
+            or ActivationTypes.Sigmoid or ActivationTypes.HyperbolicTangens or ActivationTypes.SoftPlus or ActivationTypes.SoftSign or ActivationTypes.ArcusTangens
+            or ActivationTypes.HardSigmoid;
+
+        private static ActivationTypes? Slope(float slope, out string reason)
+        {
+            reason = null;
+            if (slope == 0.01f) return ActivationTypes.LeakyRELU;
+            if (slope == ActivationFunctions.PReLUActivation.DefaultAlpha) return ActivationTypes.ParametricRELU;
+            reason = $"only the slopes 0.01 and {ActivationFunctions.PReLUActivation.DefaultAlpha} have matching activations, not {slope}";
+            return null;
         }
 
         private static string Scalar(OnnxGraph graph, float value)

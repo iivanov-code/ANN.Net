@@ -20,6 +20,8 @@ namespace ANN.Net.Onnx
 
         public List<float> Floats { get; } = new List<float>();
 
+        public List<string> Strings { get; } = new List<string>();
+
         public bool HasGraph { get; set; }
     }
 
@@ -212,6 +214,9 @@ namespace ANN.Net.Onnx
                         break;
                     case 8:
                         reader.Int64s(attribute.Ints);
+                        break;
+                    case 9:
+                        attribute.Strings.Add(System.Text.Encoding.UTF8.GetString(reader.Bytes()));
                         break;
                     default:
                         reader.Skip();
