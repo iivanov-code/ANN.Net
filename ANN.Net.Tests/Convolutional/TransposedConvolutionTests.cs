@@ -97,14 +97,19 @@ namespace ANN.Net.Tests.Convolutional
             Shape small = convolution.OutputShape;
             int outputPadding = size - (((small.Height - 1) * stride) - (2 * padding) + kernel);
             TransposedConvolutionLayer transposed = Layer(small, channels, kernel, stride, padding, outputPadding, bias: false);
+            // seeded weights: the initializer draws from a random source of its own
+            Values(random, convolution.Weights.Values.Length).CopyTo(convolution.Weights.Values, 0);
             convolution.Weights.Values.CopyTo(transposed.Weights.Values, 0);
             Assert.Equal(convolution.InputShape, transposed.OutputShape);
 
             Quad[] x = Values(random, convolution.InputShape.Size), y = Values(random, small.Size);
-            double left = convolution.Propagate(x).Zip(y, (a, b) => (double)a * b).Sum();
-            double right = x.Zip(transposed.Propagate(y), (a, b) => (double)a * b).Sum();
+            Quad[] convolved = convolution.Propagate(x), transposedY = transposed.Propagate(y);
+            double left = convolved.Zip(y, (a, b) => (double)a * b).Sum();
+            double right = x.Zip(transposedY, (a, b) => (double)a * b).Sum();
 
-            Assert.Equal(left, right, 4);
+            // the sums are of float products, so their rounding grows with the size of the terms
+            double scale = convolved.Zip(y, (a, b) => Math.Abs((double)a * b)).Sum() + x.Zip(transposedY, (a, b) => Math.Abs((double)a * b)).Sum();
+            Assert.True(Math.Abs(left - right) <= 1e-5 * Math.Max(1, scale), $"<conv(x), y> = {left}, <x, conv^T(y)> = {right}");
         }
 
         [Theory]

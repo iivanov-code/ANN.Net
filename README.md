@@ -904,8 +904,9 @@ OnnxTensor adjacency = OnnxExporter.GraphAdjacency(graph);   // 1 at [from, to] 
 ```
 
 LSTM (with peepholes), GRU and RNN levels become the ONNX `LSTM`, `GRU` and `RNN` operators (forward, reverse or
-bidirectional; a GRU with `GruResetAfter` gets `linear_before_reset = 1`); recurrent attention, graph layers and readouts become primitive operators. The output of a graph
-neural network is [nodes, outputs], or [1, outputs] for a pooling readout.
+bidirectional; a GRU with `GruResetAfter` gets `linear_before_reset = 1`); recurrent attention, graph layers and
+readouts become primitive operators. The output of a graph neural network is [nodes, outputs], or [1, outputs] for a
+pooling readout.
 
 ## ONNX import
 
@@ -990,8 +991,9 @@ mlp.TrainBatch(inputs, targets);
 - **`ToRecurrentNetwork`** (see [Recurrent networks](#recurrent-networks-lstm-and-gru)): stacked ONNX `LSTM` (with
   peepholes), `GRU` and `RNN` (tanh) layers of one cell, direction and hidden size, forward, reverse or
   bidirectional, with the reshapes and transposes PyTorch writes around them, zero initial states, and a dense
-  output layer at every step with an optional `Softmax`. GRUs need `linear_before_reset` 0, which PyTorch and
-  Keras do not write by default. A model must output every step; models that keep only the last state are refused.
+  output layer at every step with an optional `Softmax`. GRUs convert with either `linear_before_reset`: the
+  value 1, which PyTorch and Keras write, becomes `GruResetAfter`. A model must output every step; models that keep
+  only the last state are refused.
 
 Networks written by `OnnxExporter` convert back too.
 

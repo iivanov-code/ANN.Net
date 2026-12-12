@@ -49,12 +49,19 @@ namespace ANN.Net.Tests.GraphNeural
         {
             var random = new Random(1);
             var optimizers = new List<LearningRateOptimizer>();
-            IGraphLayer layer = type switch
+            IGraphLayer layer;
+
+            // seeded weights, so that no finite-difference step of the attention crosses the kink of its LeakyReLU by chance
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(7))
             {
-                GraphLayerType.Convolution => new GraphConvolutionLayer(3, 4, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers),
-                GraphLayerType.Sage => new GraphSageLayer(3, 4, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers),
-                _ => new GraphAttentionLayer(3, 4, 2, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers)
-            };
+                layer = type switch
+                {
+                    GraphLayerType.Convolution => new GraphConvolutionLayer(3, 4, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers),
+                    GraphLayerType.Sage => new GraphSageLayer(3, 4, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers),
+                    _ => new GraphAttentionLayer(3, 4, 2, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers)
+                };
+            }
+
             GraphData graph = Graph(random, directed: directed);
             GraphStructure structure = GraphStructure.Build(graph, 3);
 
