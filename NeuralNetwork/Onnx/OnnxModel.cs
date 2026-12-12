@@ -8,63 +8,44 @@ using ANN.Net.Onnx;
 namespace ANN.Net
 {
     /// <summary>
-    /// An ONNX model loaded by <see cref="OnnxImporter"/>, which runs its graph without other libraries. A model with one
-    /// float input of shape [batch, ...] and one output is also an <see cref="ICompactNetwork"/>, so it can stand where
-    /// compact networks do. It keeps no state between runs, so one model can serve several threads at once
+    /// An ONNX model loaded by <see cref="OnnxImporter"/>, which runs its graph without other libraries: the operators of
+    /// <see cref="OnnxImporter.SupportedOperators"/>, including the recurrent LSTM, GRU and RNN, the control flow of If,
+    /// Loop and Scan (whose subgraphs read the values of the graphs around them) and convolutions and pools of any number
+    /// of spatial axes. A model with one float input of shape [batch, ...] and one output is also an
+    /// <see cref="ICompactNetwork"/>, so it can stand where compact networks do. It keeps no state between runs, so one
+    /// model can serve several threads at once
     /// </summary>
     public sealed class OnnxModel : ICompactNetwork
     {
         private readonly OnnxGraphDefinition graph;
-        private readonly Dictionary<string, OnnxTensor> constants;
-        private readonly List<OnnxNode> nodes;
-        private readonly Dictionary<string, int> lastUse;
+        private readonly OnnxGraphRunner runner;
         private int outputCount = -1;
 
         internal OnnxModel(OnnxGraphDefinition graph)
         {
             this.graph = graph;
-            string[] unsupported = graph.Nodes.Where(x => !(x.Domain is "" or "ai.onnx") || !OnnxOperators.IsSupported(x.OpType))
-                                               .Select(x => x.Domain is "" or "ai.onnx" ? x.OpType : $"{x.Domain}.{x.OpType}")
-                                               .Distinct()
-                                               .ToArray();
+            string[] unsupported = OnnxGraphRunner.AllNodes(graph)
+                                                  .Where(x => !(x.Domain is "" or "ai.onnx") || !OnnxOperators.IsSupported(x.OpType))
+                                                  .Select(x => x.Domain is "" or "ai.onnx" ? x.OpType : $"{x.Domain}.{x.OpType}")
+                                                  .Distinct()
+                                                  .ToArray();
             if (unsupported.Length > 0) throw new NotSupportedException($"The model uses ONNX operators that are not supported: {string.Join(", ", unsupported)}");
-            if (graph.Nodes.Any(x => x.Attributes.Values.Any(a => a.HasGraph)))
-                throw new NotSupportedException("Operators with subgraphs (If, Loop, Scan) are not supported");
+            if (graph.OpsetVersion < 9 && OnnxGraphRunner.AllNodes(graph).Any(x => x.OpType == "Scan"))
+                throw new NotSupportedException("Scan of operator sets before 9, with a batch axis and sequence lengths, is not supported");
 
             // constants and what only depends on them are computed once
-            this.constants = new Dictionary<string, OnnxTensor>(graph.Initializers, StringComparer.Ordinal);
-            this.nodes = new List<OnnxNode>();
-            foreach (OnnxNode node in graph.Nodes)
-            {
-                if (node.OpType != "Dropout" && node.Inputs.All(x => x.Length == 0 || this.constants.ContainsKey(x)))
-                {
-                    OnnxTensor[] outputs = OnnxOperators.Run(node, node.Inputs.Select(x => x.Length == 0 ? null : this.constants[x]).ToArray(), graph.OpsetVersion);
-                    for (int i = 0; i < node.Outputs.Count && i < outputs.Length; i++) this.constants[node.Outputs[i]] = outputs[i];
-                }
-                else
-                {
-                    this.nodes.Add(node);
-                }
-            }
-
-            this.lastUse = new Dictionary<string, int>(StringComparer.Ordinal);
-            for (int n = 0; n < this.nodes.Count; n++)
-            {
-                foreach (string input in this.nodes[n].Inputs) this.lastUse[input] = n;
-            }
-
-            foreach (OnnxValueInfo output in graph.Outputs) this.lastUse[output.Name] = int.MaxValue;
+            this.runner = new OnnxGraphRunner(graph);
         }
 
         /// <summary>
         /// The nodes left to run once constants are folded, in order
         /// </summary>
-        internal IReadOnlyList<OnnxNode> RuntimeNodes => this.nodes;
+        internal IReadOnlyList<OnnxNode> RuntimeNodes => this.runner.Nodes;
 
         /// <summary>
         /// Initializers and the values computed only from them
         /// </summary>
-        internal IReadOnlyDictionary<string, OnnxTensor> Constants => this.constants;
+        internal IReadOnlyDictionary<string, OnnxTensor> Constants => this.runner.Constants;
 
         public IReadOnlyList<OnnxValueInfo> Inputs => this.graph.Inputs;
 
@@ -89,50 +70,19 @@ namespace ANN.Net
         {
             ArgumentNullException.ThrowIfNull(inputs);
 
-            var values = new Dictionary<string, OnnxTensor>(this.constants, StringComparer.Ordinal);
-            foreach (OnnxValueInfo info in this.graph.Inputs)
+            var arguments = new OnnxTensor[this.graph.Inputs.Count];
+            for (int i = 0; i < arguments.Length; i++)
             {
+                OnnxValueInfo info = this.graph.Inputs[i];
                 if (!inputs.TryGetValue(info.Name, out OnnxTensor tensor)) throw new ArgumentException($"The model needs the input {info.Name}", nameof(inputs));
                 Check(info, tensor);
-                values[info.Name] = tensor;
+                arguments[i] = tensor;
             }
 
-            for (int n = 0; n < this.nodes.Count; n++)
-            {
-                OnnxNode node = this.nodes[n];
-                var arguments = new OnnxTensor[node.Inputs.Count];
-                for (int i = 0; i < arguments.Length; i++)
-                {
-                    string name = node.Inputs[i];
-                    if (name.Length == 0) continue;
-                    if (!values.TryGetValue(name, out arguments[i])) throw new InvalidOperationException($"The node {node.Name} ({node.OpType}) reads {name}, which nothing computes");
-                }
-
-                OnnxTensor[] outputs;
-                try
-                {
-                    outputs = OnnxOperators.Run(node, arguments, this.graph.OpsetVersion);
-                }
-                catch (Exception exception) when (exception is InvalidOperationException or IndexOutOfRangeException or ArgumentException)
-                {
-                    throw new InvalidOperationException($"The node {node.Name} ({node.OpType}) failed: {exception.Message}", exception);
-                }
-
-                for (int i = 0; i < node.Outputs.Count && i < outputs.Length; i++)
-                {
-                    if (node.Outputs[i].Length > 0) values[node.Outputs[i]] = outputs[i];
-                }
-
-                // values no later node reads are dropped, so large intermediate tensors do not pile up
-                foreach (string input in node.Inputs)
-                {
-                    if (this.lastUse.TryGetValue(input, out int last) && last == n && !this.constants.ContainsKey(input)) values.Remove(input);
-                }
-            }
-
-            return this.graph.Outputs.ToDictionary(x => x.Name, x => values.TryGetValue(x.Name, out OnnxTensor value)
-                ? value
-                : throw new InvalidOperationException($"Nothing computes the output {x.Name}"));
+            OnnxTensor[] outputs = this.runner.Run(arguments, null);
+            var results = new Dictionary<string, OnnxTensor>(StringComparer.Ordinal);
+            for (int i = 0; i < outputs.Length; i++) results[this.graph.Outputs[i].Name] = outputs[i];
+            return results;
         }
 
         /// <summary>

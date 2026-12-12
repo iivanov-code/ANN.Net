@@ -75,7 +75,7 @@ namespace ANN.Net.Onnx
             "MatMul", "Gemm", "Conv", "ConvTranspose", "MaxPool", "AveragePool", "GlobalAveragePool", "GlobalMaxPool", "BatchNormalization",
             "InstanceNormalization", "LayerNormalization", "Softmax", "LogSoftmax", "ReduceMean", "ReduceSum", "ReduceMax", "ReduceMin",
             "ReduceProd", "ReduceSumSquare", "ReduceL1", "ReduceL2", "ReduceLogSumExp", "ArgMax", "ArgMin", "DequantizeLinear", "QuantizeLinear",
-            "Resize", "Upsample",
+            "Resize", "Upsample", "LSTM", "GRU", "RNN", "If", "Loop", "Scan",
         };
 
         public static bool IsSupported(string opType) =>

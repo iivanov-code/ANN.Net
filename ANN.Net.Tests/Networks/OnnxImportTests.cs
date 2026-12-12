@@ -448,10 +448,10 @@ namespace ANN.Net.Tests.Networks
         public void Load_RejectsWhatItCannotRun()
         {
             var graph = new G();
-            string output = graph.Node("LSTM", new[] { "x" });
+            string output = graph.Node("NonMaxSuppression", new[] { "x" });
             byte[] model = graph.ToModel(new[] { ("x", FLOAT, new long[] { 1, 2, 3 }) }, new[] { (output, FLOAT) }, 13);
             NotSupportedException exception = Assert.Throws<NotSupportedException>(() => OnnxImporter.Load(model));
-            Assert.Contains("LSTM", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("NonMaxSuppression", exception.Message, StringComparison.Ordinal);
 
             Assert.Throws<InvalidDataException>(() => OnnxImporter.Load(new byte[] { 0x0A, 0xFF }));
             Assert.Throws<InvalidDataException>(() => OnnxImporter.Load(Array.Empty<byte>()));
