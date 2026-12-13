@@ -13,7 +13,8 @@ namespace ANN.Net.Abstractions.Interfaces
         int EmbeddingDimension { get; }
 
         /// <summary>
-        /// Live input embedding matrix, one row per token id
+        /// Input embedding matrix, one row per token id. Word2vec returns its live matrix; fastText computes
+        /// every row from the word and n-gram vectors on each call, so writing to it changes nothing
         /// </summary>
         Quad[][] Embeddings { get; }
 
