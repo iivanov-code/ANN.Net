@@ -311,6 +311,37 @@ namespace ANN.Net
             return new BpeTokenizer(settings);
         }
 
+        /// <summary>
+        /// WordPiece tokenizer (BERT family) with BERT's normalization and word splitting, to train with
+        /// <see cref="ITokenizer.Train"/>; <see cref="TokenizerLoader.FromWordPieceVocabulary(string, WordPieceTokenizerSettings)"/>
+        /// loads a pretrained vocabulary instead
+        /// </summary>
+        public static IVocabularyTokenizer BuildWordPieceTokenizer(WordPieceTokenizerSettings settings)
+        {
+            var trainer = new WordPieceTrainer(settings);
+            return new SubwordTokenizer(trainer.Initial(), trainer);
+        }
+
+        /// <summary>
+        /// Unigram language model tokenizer (SentencePiece's default) to train with <see cref="ITokenizer.Train"/>, with
+        /// optional byte fallback and subword regularization
+        /// </summary>
+        public static IVocabularyTokenizer BuildUnigramTokenizer(UnigramTokenizerSettings settings)
+        {
+            var trainer = new UnigramTrainer(settings);
+            return new SubwordTokenizer(trainer.Initial(), trainer, settings.Sampling);
+        }
+
+        /// <summary>
+        /// Byte pair encoding over characters in the style of SentencePiece ("▁" before every word, byte fallback) to
+        /// train with <see cref="ITokenizer.Train"/>
+        /// </summary>
+        public static IVocabularyTokenizer BuildSentencePieceBpeTokenizer(SentencePieceBpeTokenizerSettings settings)
+        {
+            var trainer = new SentencePieceBpeTrainer(settings);
+            return new SubwordTokenizer(trainer.Initial(), trainer);
+        }
+
         public static IEmbeddingNetwork BuildWord2Vec(Word2VecSettings settings)
         {
             return new Word2VecNetwork(settings);

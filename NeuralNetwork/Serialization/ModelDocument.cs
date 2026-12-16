@@ -23,6 +23,11 @@ namespace ANN.Net.Serialization
 
         public BpeTokenizerSettings Tokenizer { get; set; }
 
+        /// <summary>
+        /// A WordPiece, unigram or SentencePiece tokenizer, or one loaded from the files of another library
+        /// </summary>
+        public SubwordTokenizerDocument SubwordTokenizer { get; set; }
+
         public LanguageModelSettings LanguageModel { get; set; }
 
         /// <summary>

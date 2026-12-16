@@ -20,7 +20,8 @@ using ANN.Net.Utils;
 namespace ANN.Net
 {
     /// <summary>
-    /// Saves transformers, encoder-decoder transformers, graph neural networks, recurrent networks, word2vec embeddings, tokenizers and language models so that they load
+    /// Saves transformers, encoder-decoder transformers, graph neural networks, recurrent networks, word2vec embeddings, tokenizers (BPE,
+    /// WordPiece, unigram, SentencePiece and the ones loaded by <see cref="TokenizerLoader"/>) and language models so that they load
     /// ready to train on, unlike the compact copies of <see cref="CompactNetworkSerializer"/>, which only compute
     /// outputs. A file is a JSON header with the settings and the positions of the dropout masks and random numbers,
     /// followed by every trainable array in binary form with its learning rate, weight decay and, with
@@ -40,6 +41,7 @@ namespace ANN.Net
         private const string RecurrentKind = "Recurrent";
         private const string Word2VecKind = "Word2Vec";
         private const string TokenizerKind = "Tokenizer";
+        private const string SubwordTokenizerKind = "SubwordTokenizer";
         private const string LanguageModelKind = "LanguageModel";
 
         public static void Save(ISequenceNetwork network, string filePath, SaveOptions options = null) => SaveFile(network, filePath, options);
@@ -235,6 +237,9 @@ namespace ANN.Net
                         Merges = tokenizer.Merges.Select(x => new[] { x.Left, x.Right }).ToList()
                     };
 
+                case SubwordTokenizer subword:
+                    return new ModelDocument { Kind = SubwordTokenizerKind, SubwordTokenizer = subword.ToDocument() };
+
                 case LanguageModel languageModel:
                     return new ModelDocument
                     {
@@ -326,6 +331,9 @@ namespace ANN.Net
                             return (x[0], x[1]);
                         }));
                         return tokenizer;
+
+                    case SubwordTokenizerKind:
+                        return SubwordTokenizer.FromDocument(Required(document.SubwordTokenizer, "subword tokenizer"));
 
                     case LanguageModelKind:
                         var tokens = (ITokenizer)Build(Required(document.TokenizerModel, "tokenizer"), tensors);

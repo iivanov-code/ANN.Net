@@ -13,6 +13,11 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- tokenizer files and the encodings of the reference libraries; generate_fixtures.py tells how they were made -->
+        <None Include="Tokenizers\Fixtures\**" Exclude="Tokenizers\Fixtures\*.py" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="..\NeuralNetwork\ANN.Net.csproj" />
         <ProjectReference Include="..\ANN.Net.Remote\ANN.Net.Remote.csproj" />
     </ItemGroup>
