@@ -18,6 +18,7 @@ namespace ANN.Net.Serialization
             return new ConvolutionalDocument
             {
                 InputChannels = settings.InputChannels,
+                InputDepth = settings.InputDepth == 1 ? null : settings.InputDepth,
                 InputHeight = settings.InputHeight,
                 InputWidth = settings.InputWidth,
                 OutputDimension = settings.OutputDimension,
@@ -33,6 +34,55 @@ namespace ANN.Net.Serialization
         {
             switch (layer)
             {
+                case ConvolutionLayer { IsThreeDimensional: true } convolution:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.Convolution3D,
+                        Activation = convolution.ActivationType,
+                        Filters = convolution.OutputShape.Channels,
+                        Kernel = Axes(convolution.Kernel),
+                        Strides = Axes(convolution.Stride),
+                        Pads = Axes(convolution.Padding),
+                        Dilations = Axes(convolution.Dilation),
+                        Groups = convolution.Groups == 1 ? null : convolution.Groups,
+                        UseBias = convolution.Biases != null,
+                        Weights = ToDocument(convolution.Weights),
+                        Biases = convolution.Biases == null ? null : ToDocument(convolution.Biases)
+                    };
+
+                case TransposedConvolutionLayer { IsThreeDimensional: true } transposed:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.TransposedConvolution3D,
+                        Activation = transposed.ActivationType,
+                        Filters = transposed.OutputShape.Channels,
+                        Kernel = Axes(transposed.Kernel),
+                        Strides = Axes(transposed.Stride),
+                        Pads = Axes(transposed.Padding),
+                        OutputPaddings = Axes(transposed.OutputPadding),
+                        UseBias = transposed.Biases != null,
+                        Weights = ToDocument(transposed.Weights),
+                        Biases = transposed.Biases == null ? null : ToDocument(transposed.Biases)
+                    };
+
+                case PoolingLayer { IsThreeDimensional: true } pooling:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.Pooling3D,
+                        Pooling = pooling.Type,
+                        Kernel = Axes(pooling.Size),
+                        Strides = Axes(pooling.Stride),
+                        Pads = Axes(pooling.Padding)
+                    };
+
+                case UpsamplingLayer { IsThreeDimensional: true } upsampling:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.Upsampling3D,
+                        Scales = Axes(upsampling.Scale),
+                        Mode = upsampling.Mode
+                    };
+
                 case ConvolutionLayer convolution:
                     return new ConvolutionalLayerDocument
                     {
@@ -58,9 +108,9 @@ namespace ANN.Net.Serialization
                         Filters = transposed.OutputShape.Channels,
                         KernelHeight = transposed.KernelHeight,
                         KernelWidth = transposed.KernelWidth,
-                        Stride = transposed.Stride,
-                        Padding = transposed.Padding,
-                        OutputPadding = transposed.OutputPadding,
+                        Stride = transposed.Stride.Height,
+                        Padding = transposed.Padding.Height,
+                        OutputPadding = transposed.OutputPadding.Height,
                         UseBias = transposed.Biases != null,
                         Weights = ToDocument(transposed.Weights),
                         Biases = transposed.Biases == null ? null : ToDocument(transposed.Biases)
@@ -79,6 +129,7 @@ namespace ANN.Net.Serialization
                     {
                         Type = ConvolutionalLayerType.Reshape,
                         Channels = reshape.OutputShape.Channels,
+                        Depth = reshape.OutputShape.Depth == 1 ? null : reshape.OutputShape.Depth,
                         Height = reshape.OutputShape.Height,
                         Width = reshape.OutputShape.Width
                     };
@@ -144,6 +195,17 @@ namespace ANN.Net.Serialization
             }
         }
 
+        private static int[] Axes(Triple value) => new[] { value.Depth, value.Height, value.Width };
+
+        /// <summary>
+        /// The depth, height and width of a 3-D layer's <paramref name="name"/>
+        /// </summary>
+        private static (int Depth, int Height, int Width) Axes(int[] values, string name)
+        {
+            if (values == null || values.Length != 3) throw new InvalidDataException($"A 3-D layer needs three values for {name}, for depth, height and width");
+            return (values[0], values[1], values[2]);
+        }
+
         private static ParametersDocument ToDocument(Parameters parameters)
         {
             return new ParametersDocument
@@ -166,6 +228,7 @@ namespace ANN.Net.Serialization
             var settings = new ConvolutionalNetworkSettings
             {
                 InputChannels = document.InputChannels,
+                InputDepth = document.InputDepth ?? 1,
                 InputHeight = document.InputHeight,
                 InputWidth = document.InputWidth,
                 OutputDimension = document.OutputDimension,
@@ -249,13 +312,74 @@ namespace ANN.Net.Serialization
                         UseBias = layer.UseBias ?? true
                     };
 
+                case ConvolutionalLayerType.Convolution3D:
+                {
+                    (int kernelDepth, int kernelHeight, int kernelWidth) = Axes(layer.Kernel, nameof(layer.Kernel));
+                    (int strideDepth, int strideHeight, int strideWidth) = Axes(layer.Strides, nameof(layer.Strides));
+                    (int padDepth, int padHeight, int padWidth) = Axes(layer.Pads, nameof(layer.Pads));
+                    (int dilationDepth, int dilationHeight, int dilationWidth) = layer.Dilations == null ? (1, 1, 1) : Axes(layer.Dilations, nameof(layer.Dilations));
+                    return new Convolution3DLayerSettings
+                    {
+                        Filters = Required(layer.Filters, nameof(layer.Filters)),
+                        KernelDepth = kernelDepth, KernelHeight = kernelHeight, KernelWidth = kernelWidth,
+                        StrideDepth = strideDepth, StrideHeight = strideHeight, StrideWidth = strideWidth,
+                        PaddingDepth = padDepth, PaddingHeight = padHeight, PaddingWidth = padWidth,
+                        DilationDepth = dilationDepth, DilationHeight = dilationHeight, DilationWidth = dilationWidth,
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation)),
+                        UseBias = layer.UseBias ?? true,
+                        Groups = layer.Groups ?? 1
+                    };
+                }
+
+                case ConvolutionalLayerType.TransposedConvolution3D:
+                {
+                    (int kernelDepth, int kernelHeight, int kernelWidth) = Axes(layer.Kernel, nameof(layer.Kernel));
+                    (int strideDepth, int strideHeight, int strideWidth) = Axes(layer.Strides, nameof(layer.Strides));
+                    (int padDepth, int padHeight, int padWidth) = Axes(layer.Pads, nameof(layer.Pads));
+                    (int extraDepth, int extraHeight, int extraWidth) = layer.OutputPaddings == null ? (0, 0, 0) : Axes(layer.OutputPaddings, nameof(layer.OutputPaddings));
+                    return new TransposedConvolution3DLayerSettings
+                    {
+                        Filters = Required(layer.Filters, nameof(layer.Filters)),
+                        KernelDepth = kernelDepth, KernelHeight = kernelHeight, KernelWidth = kernelWidth,
+                        StrideDepth = strideDepth, StrideHeight = strideHeight, StrideWidth = strideWidth,
+                        PaddingDepth = padDepth, PaddingHeight = padHeight, PaddingWidth = padWidth,
+                        OutputPaddingDepth = extraDepth, OutputPaddingHeight = extraHeight, OutputPaddingWidth = extraWidth,
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation)),
+                        UseBias = layer.UseBias ?? true
+                    };
+                }
+
+                case ConvolutionalLayerType.Pooling3D:
+                {
+                    (int sizeDepth, int sizeHeight, int sizeWidth) = Axes(layer.Kernel, nameof(layer.Kernel));
+                    (int strideDepth, int strideHeight, int strideWidth) = Axes(layer.Strides, nameof(layer.Strides));
+                    (int padDepth, int padHeight, int padWidth) = layer.Pads == null ? (0, 0, 0) : Axes(layer.Pads, nameof(layer.Pads));
+                    return new Pooling3DLayerSettings
+                    {
+                        Type = Required(layer.Pooling, nameof(layer.Pooling)),
+                        SizeDepth = sizeDepth, SizeHeight = sizeHeight, SizeWidth = sizeWidth,
+                        StrideDepth = strideDepth, StrideHeight = strideHeight, StrideWidth = strideWidth,
+                        PaddingDepth = padDepth, PaddingHeight = padHeight, PaddingWidth = padWidth
+                    };
+                }
+
+                case ConvolutionalLayerType.Upsampling3D:
+                {
+                    (int scaleDepth, int scaleHeight, int scaleWidth) = Axes(layer.Scales, nameof(layer.Scales));
+                    return new Upsampling3DLayerSettings
+                    {
+                        ScaleDepth = scaleDepth, ScaleHeight = scaleHeight, ScaleWidth = scaleWidth,
+                        Mode = Required(layer.Mode, nameof(layer.Mode))
+                    };
+                }
+
                 case ConvolutionalLayerType.Dropout:
                     float rate = Required(layer.Rate, nameof(layer.Rate));
                     if (!(rate >= 0 && rate < 1)) throw new InvalidDataException($"Invalid dropout rate {rate}");
                     return new DropoutLayerSettings(rate);
 
                 case ConvolutionalLayerType.Reshape:
-                    return new ReshapeLayerSettings(Required(layer.Channels, nameof(layer.Channels)), Required(layer.Height, nameof(layer.Height)),
+                    return new ReshapeLayerSettings(Required(layer.Channels, nameof(layer.Channels)), layer.Depth ?? 1, Required(layer.Height, nameof(layer.Height)),
                                                     Required(layer.Width, nameof(layer.Width)));
 
                 case ConvolutionalLayerType.Pooling:

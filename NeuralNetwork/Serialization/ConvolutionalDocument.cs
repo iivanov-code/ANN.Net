@@ -7,6 +7,11 @@ namespace ANN.Net.Serialization
     {
         public int InputChannels { get; set; }
 
+        /// <summary>
+        /// Frames of a volume; null for images (one frame)
+        /// </summary>
+        public int? InputDepth { get; set; }
+
         public int InputHeight { get; set; }
 
         public int InputWidth { get; set; }
@@ -43,7 +48,11 @@ namespace ANN.Net.Serialization
         Dropout = 8,
         Convolution1D = 9,
         Pooling1D = 10,
-        Upsampling = 11
+        Upsampling = 11,
+        Convolution3D = 12,
+        Pooling3D = 13,
+        TransposedConvolution3D = 14,
+        Upsampling3D = 15
     }
 
     internal sealed class ConvolutionalLayerDocument
@@ -77,8 +86,29 @@ namespace ANN.Net.Serialization
         // transposed convolution
         public int? OutputPadding { get; set; }
 
+        // 3-D layers: one value per axis in depth, height, width order
+        /// <summary>
+        /// Kernel of a 3-D convolution or transposed convolution; window of 3-D pooling
+        /// </summary>
+        public int[] Kernel { get; set; }
+
+        public int[] Strides { get; set; }
+
+        public int[] Pads { get; set; }
+
+        public int[] Dilations { get; set; }
+
+        public int[] OutputPaddings { get; set; }
+
+        public int[] Scales { get; set; }
+
         // reshape
         public int? Channels { get; set; }
+
+        /// <summary>
+        /// Frames of a reshape to a volume; null for an image
+        /// </summary>
+        public int? Depth { get; set; }
 
         public int? Height { get; set; }
 

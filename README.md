@@ -721,7 +721,8 @@ reproducible.
 Every weight and bias array has an optimizer of `OptimizerType`, as in the transformer. Convolutional networks can be
 saved and loaded like the other networks (`Save`, `ANNetwork.Load`, `NetworkSerializer`) and exported to ONNX
 (`OnnxExporter`), where they become `Conv`, `ConvTranspose`, `MaxPool` / `AveragePool`, `Reshape`, `Flatten`,
-`MatMul` and `Softmax` operators.
+`MatMul` and `Softmax` operators. Volumes, for video and 3-D scans, are covered in
+[3-D convolutions](#3-d-convolutions-video-and-volumes).
 
 ### Transposed convolutions and image decoders
 
@@ -766,6 +767,61 @@ finite differences, a dilated kernel with the larger kernel that has zeros betwe
 with separate convolutions of its groups, 1-D layers with sums written out, upsampling with PyTorch's values, and the
 outputs of networks that use all of them before and after saving, compacting (32, 16 and 8 bits) and running the ONNX
 export in ONNX Runtime.
+
+### 3-D convolutions: video and volumes
+
+With `InputDepth` above 1 the input is a volume: channels × depth × height × width values in channel, frame, row,
+column order (NCDHW, as PyTorch's `Conv3d` takes them). The depth is the frames of a clip or the slices of a scan.
+3-D layers slide along all three axes and take every option per axis (`KernelDepth`, `StrideHeight`,
+`PaddingWidth`, ... or one value for all three, as `KernelSize = 3` sets):
+
+```csharp
+IConvolutionalNetwork video = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+{
+    InputChannels = 3, InputDepth = 8, InputHeight = 32, InputWidth = 32,      // 8 frames of 32 × 32 RGB
+    Layers =
+    {
+        new Convolution3DLayerSettings { Filters = 16, KernelSize = 3, Padding = 1 },                        // 16 × 8 × 32 × 32
+        new BatchNormalizationLayerSettings { ActivationType = ActivationTypes.RELU },
+        new Pooling3DLayerSettings { Type = PoolingType.Max, SizeDepth = 1, SizeHeight = 2, SizeWidth = 2 }, // 16 × 8 × 16 × 16
+        new Convolution3DLayerSettings { Filters = 32, KernelSize = 3, Padding = 1, StrideDepth = 2 },       // 32 × 4 × 16 × 16
+        new Pooling3DLayerSettings { Size = 2 },                                                             // 32 × 2 × 8 × 8
+        new GlobalAveragePoolingLayerSettings(),
+    },
+    OutputDimension = 5,
+    OutputApplySoftMax = true,
+    OptimizerType = OptimizerTypes.Adam,
+});
+```
+
+- **`Convolution3DLayerSettings`**: kernel, stride, padding and dilation per axis, groups (depthwise included) and
+  `UseBias`. Its weights are in filter, channel, kernel frame, row, column order, as in ONNX.
+- **`Pooling3DLayerSettings`**: max or average over windows of frames × rows × columns, with a stride that defaults
+  to the window and padding (the average counts only positions inside the input).
+- **`TransposedConvolution3DLayerSettings`**: `ConvTranspose3d`, with kernel, stride, padding and output padding per
+  axis.
+- **`Upsampling3DLayerSettings`**: whole factors per axis, `Nearest` or `Trilinear` (PyTorch's `trilinear` with
+  `align_corners=False`).
+- Batch normalization, dropout, global average pooling, dense layers and reshape layers work on volumes as on images:
+  batch normalization and global average pooling reduce over all frames, rows and columns of a channel, and
+  `new ReshapeLayerSettings(channels, depth, height, width)` turns dense values into a volume.
+- A 3-D layer on an input one frame deep is the 2-D layer: a kernel one frame deep computes exactly what
+  `ConvolutionLayerSettings` computes, so 3-D and 2-D networks share one implementation.
+
+Refused, with an `ArgumentException` when the network is built: 2-D layers (convolution, pooling, transposed
+convolution, upsampling, 1-D layers) on an input more than one frame deep, residual blocks on volumes (3-D residual
+blocks are not supported), `Trilinear` on a 2-D upsampling layer and `Bilinear` on a 3-D one, and 3-D layers after a
+dense layer without a reshape layer between them. As in 2-D, transposed convolutions are neither grouped nor
+dilated.
+
+3-D networks support everything 2-D networks do: batch training on all processors (`TrainBatch`, `NetworkTrainer.Fit`),
+saving, loading and checkpoints, training with 16-bit and 8-bit weights, compaction (32, 16 and 8 bits, with batch
+normalization folded into the convolutions), ONNX export (`Conv`, `ConvTranspose`, `MaxPool` / `AveragePool` and
+`Resize` on [batch, channels, depth, height, width] tensors) and conversion back from ONNX. Networks of images save
+exactly as before. The tests compare every gradient with finite differences, the layers with values worked out by
+hand, the transposed convolution with the adjoint of the convolution, kernels one frame deep with the 2-D layers,
+networks before and after saving, compacting and running in ONNX Runtime, and check that a network learns the
+direction of a moving bar, which a kernel one frame deep cannot see.
 
 ### 1-D convolution in layered networks
 
@@ -1053,11 +1109,13 @@ mlp.TrainBatch(inputs, targets);
   `Tanh`, `Softplus`, `Softsign`, `Atan`, `Sin`, `LeakyRelu`, `HardSigmoid`, `Gelu` with tanh, `PRelu` with one
   slope, `Shrink`) or small graphs that compute one, such as SiLU (`x * Sigmoid(x)`), x − tanh(x) and the tanh form
   of GELU. A final `Softmax` becomes the exponential soft-max.
-- **`ToConvolutionalNetwork`** (see [Convolutional networks](#convolutional-networks)): NCHW images, 1-D signals or a
-  flat input reshaped to an image; `Conv` (grouped, depthwise, dilated), `ConvTranspose`, `BatchNormalization`,
-  max and average pools, global pools, `Resize`/`Upsample` by whole factors, the flattening of PyTorch and of
-  Keras (channels-last, whose next dense layer is reordered), dense layers and the residual blocks that
-  `ResidualBlockLayer` builds. Strides and paddings must be the same along rows and columns.
+- **`ToConvolutionalNetwork`** (see [Convolutional networks](#convolutional-networks)): NCHW images, NCDHW volumes
+  (see [3-D convolutions](#3-d-convolutions-video-and-volumes)), 1-D signals or a flat input reshaped to an image or
+  a volume; `Conv` (grouped, depthwise, dilated), `ConvTranspose`, `BatchNormalization`, max and average pools,
+  global pools, `Resize`/`Upsample` by whole factors (linear on a volume becomes trilinear), the flattening of
+  PyTorch and of Keras (channels-last, whose next dense layer is reordered), dense layers and the residual blocks
+  that `ResidualBlockLayer` builds. In 2-D models strides and paddings must be the same along rows and columns;
+  3-D nodes take their own value per axis. Residual `Add`s of volumes are refused.
 - **`ToRecurrentNetwork`** (see [Recurrent networks](#recurrent-networks-lstm-and-gru)): stacked ONNX `LSTM` (with
   peepholes), `GRU` and `RNN` (tanh) layers of one cell, direction and hidden size, forward, reverse or
   bidirectional, with the reshapes and transposes PyTorch writes around them, zero initial states, and a dense

@@ -12,8 +12,8 @@ using ANN.Net.Optimizers;
 namespace ANN.Net.Convolutional
 {
     /// <summary>
-    /// Convolutional network: convolution, pooling, transposed convolution and dense layers, usually followed by a dense
-    /// output layer. Like the
+    /// Convolutional network: 2-D and 3-D convolution, pooling, transposed convolution and upsampling layers and dense
+    /// layers, usually followed by a dense output layer. Like the
     /// transformer it works on whole arrays, and every weight and bias array has an optimizer that is applied as soon as its
     /// gradient is known
     /// </summary>
@@ -29,6 +29,8 @@ namespace ANN.Net.Convolutional
             ArgumentNullException.ThrowIfNull(settings);
             if (settings.InputChannels < 1 || settings.InputHeight < 1 || settings.InputWidth < 1)
                 throw new ArgumentException("The input needs at least one channel, row and column", nameof(settings));
+            if (settings.InputDepth < 1)
+                throw new ArgumentException($"The input needs at least one frame, not InputDepth {settings.InputDepth} (1 for images)", nameof(settings));
             if (settings.OutputDimension < 0)
                 throw new ArgumentException("The output dimension must not be negative", nameof(settings));
 
@@ -36,7 +38,7 @@ namespace ANN.Net.Convolutional
             Optimizers = new List<LearningRateOptimizer>();
             using IDisposable seed = Utils.NetworkUtils.SeedRandom(settings.Seed);
 
-            var shape = new Shape(settings.InputChannels, settings.InputHeight, settings.InputWidth);
+            var shape = new Shape(settings.InputChannels, settings.InputDepth, settings.InputHeight, settings.InputWidth);
             bool dense = false;
             var layers = new List<IConvolutionalLayer>();
 
@@ -101,9 +103,41 @@ namespace ANN.Net.Convolutional
                                                                settings.InitializationType, Optimizers, transposed.UseBias);
                         break;
 
+                    case Convolution3DLayerSettings convolution:
+                        if (dense) throw new ArgumentException("Convolution layers must come before dense layers (or follow a reshape layer)", nameof(settings));
+                        layer = new ConvolutionLayer(shape, convolution.Filters, new Triple(convolution.KernelDepth, convolution.KernelHeight, convolution.KernelWidth),
+                                                     new Triple(convolution.StrideDepth, convolution.StrideHeight, convolution.StrideWidth),
+                                                     new Triple(convolution.PaddingDepth, convolution.PaddingHeight, convolution.PaddingWidth),
+                                                     new Triple(convolution.DilationDepth, convolution.DilationHeight, convolution.DilationWidth), convolution.Groups, true,
+                                                     convolution.ActivationType, settings.OptimizerType, settings.InitializationType, Optimizers, convolution.UseBias);
+                        break;
+
+                    case Pooling3DLayerSettings pooling:
+                        if (dense) throw new ArgumentException("Pooling layers must come before dense layers (or follow a reshape layer)", nameof(settings));
+                        layer = new PoolingLayer(shape, pooling.Type, new Triple(pooling.SizeDepth, pooling.SizeHeight, pooling.SizeWidth),
+                                                 new Triple(pooling.StrideDepth == 0 ? pooling.SizeDepth : pooling.StrideDepth,
+                                                            pooling.StrideHeight == 0 ? pooling.SizeHeight : pooling.StrideHeight,
+                                                            pooling.StrideWidth == 0 ? pooling.SizeWidth : pooling.StrideWidth),
+                                                 new Triple(pooling.PaddingDepth, pooling.PaddingHeight, pooling.PaddingWidth), true);
+                        break;
+
+                    case TransposedConvolution3DLayerSettings transposed:
+                        if (dense) throw new ArgumentException("Transposed convolutions after a dense layer need a reshape layer first", nameof(settings));
+                        layer = new TransposedConvolutionLayer(shape, transposed.Filters, new Triple(transposed.KernelDepth, transposed.KernelHeight, transposed.KernelWidth),
+                                                               new Triple(transposed.StrideDepth, transposed.StrideHeight, transposed.StrideWidth),
+                                                               new Triple(transposed.PaddingDepth, transposed.PaddingHeight, transposed.PaddingWidth),
+                                                               new Triple(transposed.OutputPaddingDepth, transposed.OutputPaddingHeight, transposed.OutputPaddingWidth), true,
+                                                               transposed.ActivationType, settings.OptimizerType, settings.InitializationType, Optimizers, transposed.UseBias);
+                        break;
+
+                    case Upsampling3DLayerSettings upsampling:
+                        if (dense) throw new ArgumentException("Upsampling layers must come before dense layers (or follow a reshape layer)", nameof(settings));
+                        layer = new UpsamplingLayer(shape, new Triple(upsampling.ScaleDepth, upsampling.ScaleHeight, upsampling.ScaleWidth), upsampling.Mode, true);
+                        break;
+
                     case ReshapeLayerSettings reshape:
                         dense = false;
-                        layer = new ReshapeLayer(shape, new Shape(reshape.Channels, reshape.Height, reshape.Width));
+                        layer = new ReshapeLayer(shape, new Shape(reshape.Channels, reshape.Depth, reshape.Height, reshape.Width));
                         break;
 
                     case DropoutLayerSettings dropout:
@@ -186,7 +220,7 @@ namespace ANN.Net.Convolutional
 
         private static void RequireOneRow(Shape shape, ConvolutionalNetworkSettings settings)
         {
-            if (shape.Height != 1) throw new ArgumentException($"1-D layers need an input one row high, not {shape}", nameof(settings));
+            if (shape.Height != 1 || shape.Depth != 1) throw new ArgumentException($"1-D layers need an input one row high, not {shape}", nameof(settings));
         }
 
         internal ConvolutionalNetworkSettings Settings { get; }
@@ -201,6 +235,8 @@ namespace ANN.Net.Convolutional
         public long ParameterCount => Optimizers.OfType<Optimizers.ArrayOptimizer>().Sum(x => (long)x.Length);
 
         public int InputChannels => Settings.InputChannels;
+
+        public int InputDepth => Settings.InputDepth;
 
         public int InputHeight => Settings.InputHeight;
 
@@ -230,9 +266,9 @@ namespace ANN.Net.Convolutional
         public Quad[] Propagate(params Quad[] values)
         {
             ArgumentNullException.ThrowIfNull(values);
-            int size = InputChannels * InputHeight * InputWidth;
+            int size = InputSize;
             if (values.Length != size)
-                throw new ArgumentException($"Expected {size} input values ({InputChannels}x{InputHeight}x{InputWidth}) but found {values.Length}", nameof(values));
+                throw new ArgumentException($"Expected {size} input values ({Layers[0].InputShape}) but found {values.Length}", nameof(values));
 
             Quad[] current = values;
             foreach (IConvolutionalLayer layer in Layers)
@@ -300,7 +336,7 @@ namespace ANN.Net.Convolutional
             return (Quad)loss;
         }
 
-        public int InputSize => InputChannels * InputHeight * InputWidth;
+        public int InputSize => InputChannels * InputDepth * InputHeight * InputWidth;
 
         public int OutputSize => OutputDimension;
 

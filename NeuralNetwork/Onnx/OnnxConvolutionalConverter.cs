@@ -8,7 +8,7 @@ using ANN.Net.Convolutional;
 namespace ANN.Net.Onnx
 {
     /// <summary>
-    /// Turns an imported convolutional network in NCHW layout (or NCL for 1-D convolutions) into a trainable
+    /// Turns an imported convolutional network in NCHW layout (or NCL for 1-D convolutions, NCDHW for 3-D ones) into a trainable
     /// <see cref="ConvolutionalNetwork"/>. Every value of the graph is a chain of layers from the input; a residual Add
     /// joins two chains that share their start, and becomes a residual block when the two branches are what
     /// <see cref="ResidualBlockLayer"/> computes. The network is built from settings, so it saves and loads like any
@@ -42,12 +42,18 @@ namespace ANN.Net.Onnx
 
             OnnxValueInfo input = model.Inputs[0];
             IReadOnlyList<int> dims = input.Dimensions;
-            if (!input.IsFloat || dims == null || dims.Count < 2 || dims.Count > 4 || dims.Skip(1).Any(x => x < 1))
-                throw new NotSupportedException("The input must be a float tensor of shape [batch, channels, height, width], [batch, channels, length] or [batch, features] with fixed sizes after the batch");
+            if (!input.IsFloat || dims == null || dims.Count < 2 || dims.Count > 5 || dims.Skip(1).Any(x => x < 1))
+                throw new NotSupportedException("The input must be a float tensor of shape [batch, channels, height, width], [batch, channels, depth, height, width], "
+                                              + "[batch, channels, length] or [batch, features] with fixed sizes after the batch");
 
             batch = dims[0] > 0 ? Dim.Of(dims[0]) : new Dim(-1, BatchSymbol);
             switch (dims.Count)
             {
+                case 5:
+                    inputShape = new Shape(dims[1], dims[2], dims[3], dims[4]);
+                    inputFixed = true;
+                    tensors[input.Name] = new Tensor(null, Layout.Spatial, 5);
+                    break;
                 case 4:
                     inputShape = new Shape(dims[1], dims[2], dims[3]);
                     inputFixed = true;
@@ -69,7 +75,8 @@ namespace ANN.Net.Onnx
         private enum Layout
         {
             /// <summary>
-            /// [batch, channels, height, width], or [batch, channels, length] for rank 3
+            /// [batch, channels, height, width], or [batch, channels, length] for rank 3 and [batch, channels, depth,
+            /// height, width] for rank 5
             /// </summary>
             Spatial,
 
@@ -129,6 +136,7 @@ namespace ANN.Net.Onnx
             var settings = new ConvolutionalNetworkSettings
             {
                 InputChannels = inputShape.Channels,
+                InputDepth = inputShape.Depth,
                 InputHeight = inputShape.Height,
                 InputWidth = inputShape.Width,
                 OutputDimension = 0,
@@ -296,7 +304,7 @@ namespace ANN.Net.Onnx
 
         private Tensor Spatial(OnnxNode node, Tensor x)
         {
-            if (x.Layout != Layout.Spatial) throw Unsupported(node, "it needs a tensor of shape [batch, channels, height, width] or [batch, channels, length]");
+            if (x.Layout != Layout.Spatial) throw Unsupported(node, "it needs a tensor of shape [batch, channels, height, width], [batch, channels, depth, height, width] or [batch, channels, length]");
             if (DenseMode(x.Chain)) throw Unsupported(node, "it follows a fully connected layer without a Reshape to an image");
             return x;
         }
@@ -311,15 +319,15 @@ namespace ANN.Net.Onnx
         private Dim[] Dims(Tensor x)
         {
             Shape shape = Shape(x);
-            return x.Layout switch
+            return (x.Layout, x.Rank) switch
             {
-                Layout.Flat => new[] { batch, Dim.Of(shape.Size) },
-                Layout.Spatial => x.Rank == 4
-                    ? new[] { batch, Dim.Of(shape.Channels), Dim.Of(shape.Height), Dim.Of(shape.Width) }
-                    : new[] { batch, Dim.Of(shape.Channels), Dim.Of(shape.Width) },
-                _ => x.Rank == 4
-                    ? new[] { batch, Dim.Of(shape.Height), Dim.Of(shape.Width), Dim.Of(shape.Channels) }
-                    : new[] { batch, Dim.Of(shape.Width), Dim.Of(shape.Channels) }
+                (Layout.Flat, _) => new[] { batch, Dim.Of(shape.Size) },
+                (Layout.Spatial, 5) => new[] { batch, Dim.Of(shape.Channels), Dim.Of(shape.Depth), Dim.Of(shape.Height), Dim.Of(shape.Width) },
+                (Layout.Spatial, 4) => new[] { batch, Dim.Of(shape.Channels), Dim.Of(shape.Height), Dim.Of(shape.Width) },
+                (Layout.Spatial, _) => new[] { batch, Dim.Of(shape.Channels), Dim.Of(shape.Width) },
+                (_, 5) => new[] { batch, Dim.Of(shape.Depth), Dim.Of(shape.Height), Dim.Of(shape.Width), Dim.Of(shape.Channels) },
+                (_, 4) => new[] { batch, Dim.Of(shape.Height), Dim.Of(shape.Width), Dim.Of(shape.Channels) },
+                _ => new[] { batch, Dim.Of(shape.Width), Dim.Of(shape.Channels) }
             };
         }
 
@@ -411,6 +419,28 @@ namespace ANN.Net.Onnx
             if (strides.Length != axes || dilations.Length != axes || strides.Any(v => v < 1) || dilations.Any(v => v < 1))
                 throw Unsupported(node, "the strides and dilations must be positive, one per axis");
 
+            if (axes == 3)
+            {
+                // a 3-D convolution has its own kernel, stride, padding and dilation per axis
+                var windows = new (int Padding, int Output)[3];
+                for (int a = 0; a < 3; a++)
+                {
+                    windows[a] = Window(node, a == 0 ? shape.Depth : a == 1 ? shape.Height : shape.Width, weights.Shape[2 + a], (int)strides[a], (int)dilations[a], a, 3, ceil: false);
+                }
+
+                return Append(x, new ConvolutionSpec(node.Name, shape, new Shape(filters, windows[0].Output, windows[1].Output, windows[2].Output))
+                {
+                    Kernel = new Triple(weights.Shape[2], weights.Shape[3], weights.Shape[4]),
+                    Stride3 = new Triple((int)strides[0], (int)strides[1], (int)strides[2]),
+                    Padding3 = new Triple(windows[0].Padding, windows[1].Padding, windows[2].Padding),
+                    Dilation3 = new Triple((int)dilations[0], (int)dilations[1], (int)dilations[2]),
+                    Groups = groups,
+                    ThreeDimensional = true,
+                    Weights = weights.Data,
+                    Bias = bias?.Data
+                }, x.Rank);
+            }
+
             Pair stride, padding, dilation;
             int height, width;
             if (axes == 1)
@@ -433,8 +463,7 @@ namespace ANN.Net.Onnx
 
             return Append(x, new ConvolutionSpec(node.Name, shape, new Shape(filters, height, width))
             {
-                KernelHeight = kernelHeight,
-                KernelWidth = kernelWidth,
+                Kernel = new Triple(1, kernelHeight, kernelWidth),
                 Stride = stride,
                 Padding = padding,
                 Dilation = dilation,
@@ -466,6 +495,8 @@ namespace ANN.Net.Onnx
 
             // pads (begin, end) with output padding o give the rows of padding begin and output padding o + begin - end
             long[] extra = Enumerable.Range(0, axes).Select(a => outputPadding[a] + pads[a] - pads[axes + a]).ToArray();
+            if (axes == 3) return TransposedConvolution3D(node, x, weights, bias, strides, pads, extra);
+
             long stride = strides[0], padding = pads[0], added = extra[0];
             if (strides.Any(v => v != stride) || pads.Take(axes).Any(v => v != padding) || extra.Any(v => v != added))
                 throw Unsupported(node, "the strides, pads and output padding must be the same for rows and columns");
@@ -477,11 +508,38 @@ namespace ANN.Net.Onnx
             int width = (int)(((shape.Width - 1) * stride) - (2 * padding) + kernelWidth + added);
             return Append(x, new TransposedConvolutionSpec(node.Name, shape, new Shape(filters, height, width))
             {
-                KernelHeight = kernelHeight,
-                KernelWidth = kernelWidth,
-                Stride = (int)stride,
-                Padding = (int)padding,
-                OutputPadding = (int)added,
+                Kernel = new Triple(1, kernelHeight, kernelWidth),
+                Stride = new Triple(1, (int)stride, (int)stride),
+                Padding = new Triple(0, (int)padding, (int)padding),
+                OutputPadding = new Triple(0, (int)added, (int)added),
+                Weights = weights.Data,
+                Bias = bias?.Data
+            }, x.Rank);
+        }
+
+        /// <summary>
+        /// A 3-D ConvTranspose, with its own stride, padding and output padding per axis
+        /// </summary>
+        private Tensor TransposedConvolution3D(OnnxNode node, Tensor x, OnnxTensor weights, OnnxTensor bias, long[] strides, long[] pads, long[] extra)
+        {
+            Shape shape = Shape(x);
+            var kernel = new Triple(weights.Shape[2], weights.Shape[3], weights.Shape[4]);
+            int[] sizes = { shape.Depth, shape.Height, shape.Width }, kernels = { kernel.Depth, kernel.Height, kernel.Width }, outputs = new int[3];
+            for (int a = 0; a < 3; a++)
+            {
+                if (strides[a] < 1 || pads[a] < 0 || pads[a] >= kernels[a] || extra[a] < 0 || extra[a] >= strides[a])
+                    throw Unsupported(node, $"along axis {a + 2} the padding {pads[a]} must be smaller than the kernel {kernels[a]} and the output padding {extra[a]} "
+                                          + $"smaller than the stride {strides[a]}");
+                outputs[a] = (int)(((sizes[a] - 1) * strides[a]) - (2 * pads[a]) + kernels[a] + extra[a]);
+            }
+
+            return Append(x, new TransposedConvolutionSpec(node.Name, shape, new Shape(weights.Shape[1], outputs[0], outputs[1], outputs[2]))
+            {
+                Kernel = kernel,
+                Stride = new Triple((int)strides[0], (int)strides[1], (int)strides[2]),
+                Padding = new Triple((int)pads[0], (int)pads[1], (int)pads[2]),
+                OutputPadding = new Triple((int)extra[0], (int)extra[1], (int)extra[2]),
+                ThreeDimensional = true,
                 Weights = weights.Data,
                 Bias = bias?.Data
             }, x.Rank);
@@ -533,6 +591,22 @@ namespace ANN.Net.Onnx
                 throw Unsupported(node, "it needs a positive kernel_shape and strides, one per axis");
             if (OnnxConversion.Ints(node, "dilations", Array.Empty<long>()).Any(v => v != 1)) throw Unsupported(node, "dilated pooling is not supported");
             bool ceil = OnnxConversion.Int(node, "ceil_mode", 0) != 0;
+            bool countPadding = !max && OnnxConversion.Int(node, "count_include_pad", 0) != 0;
+
+            if (axes == 3)
+            {
+                var windows = new (int Padding, int Output)[3];
+                for (int a = 0; a < 3; a++)
+                {
+                    windows[a] = Window(node, a == 0 ? shape.Depth : a == 1 ? shape.Height : shape.Width, (int)kernel[a], (int)strides[a], 1, a, 3, ceil);
+                }
+
+                var pads = new Triple(windows[0].Padding, windows[1].Padding, windows[2].Padding);
+                if (countPadding && !pads.All(v => v == 0)) throw Unsupported(node, "average pooling that counts the padding is not supported");
+                return Append(x, PoolingSpec.Create3D(node.Name, shape, new Shape(shape.Channels, windows[0].Output, windows[1].Output, windows[2].Output),
+                                                      max ? PoolingType.Max : PoolingType.Average, new Triple((int)kernel[0], (int)kernel[1], (int)kernel[2]),
+                                                      new Triple((int)strides[0], (int)strides[1], (int)strides[2]), pads), x.Rank);
+            }
 
             Pair size, stride, padding;
             int height, width;
@@ -550,7 +624,7 @@ namespace ANN.Net.Onnx
             }
 
             // ANN.Net's average pooling divides by the positions inside the input, as count_include_pad 0 does
-            if (!max && OnnxConversion.Int(node, "count_include_pad", 0) != 0 && (padding.Height > 0 || padding.Width > 0))
+            if (countPadding && (padding.Height > 0 || padding.Width > 0))
                 throw Unsupported(node, "average pooling that counts the padding is not supported");
 
             return Append(x, PoolingSpec.Create(node, shape, new Shape(shape.Channels, height, width), max ? PoolingType.Max : PoolingType.Average, size, stride, padding, axes == 1), x.Rank);
@@ -559,6 +633,12 @@ namespace ANN.Net.Onnx
         private Tensor GlobalMaxPooling(OnnxNode node, Tensor x, int rank)
         {
             Shape shape = Shape(x);
+            if (rank == 5)
+            {
+                var whole = new Triple(shape.Depth, shape.Height, shape.Width);
+                return Append(x, PoolingSpec.Create3D(node.Name, shape, new Shape(shape.Channels, 1, 1, 1), PoolingType.Max, whole, whole, new Triple(0, 0, 0)), rank);
+            }
+
             var size = new Pair(shape.Height, shape.Width);
             if (!size.IsSquare && shape.Height != 1) throw Unsupported(node, "global max pooling is only supported over square images or one row");
             return Append(x, PoolingSpec.Create(node, shape, new Shape(shape.Channels, 1, 1), PoolingType.Max, size, size, new Pair(0, 0), !size.IsSquare), rank);
@@ -611,7 +691,7 @@ namespace ANN.Net.Onnx
             }
 
             if (scales.Length != x.Rank || scales[0] != 1 || scales[1] != 1 || scales.Skip(2).Any(s => s < 1 || s != MathF.Round(s)))
-                throw Unsupported(node, "only whole scales of the rows and columns are supported");
+                throw Unsupported(node, "only whole scales of the depth, rows and columns are supported");
 
             UpsamplingMode upsampling;
             if (mode == "nearest" && ((transformation == "asymmetric" && nearest == "floor")
@@ -620,20 +700,21 @@ namespace ANN.Net.Onnx
                 // with whole scales, the rounded half-pixel centers are the floored ones
                 upsampling = UpsamplingMode.Nearest;
             }
-            else if (mode is "linear" or "bilinear" && transformation is "half_pixel" or "pytorch_half_pixel")
+            else if (mode is "linear" or "bilinear" or "trilinear" && transformation is "half_pixel" or "pytorch_half_pixel")
             {
-                upsampling = UpsamplingMode.Bilinear;
+                upsampling = x.Rank == 5 ? UpsamplingMode.Trilinear : UpsamplingMode.Bilinear;
             }
             else
             {
                 throw Unsupported(node, $"mode {mode} with coordinate_transformation_mode {transformation} has no matching upsampling");
             }
 
-            var scale = new Pair(x.Rank == 4 ? (int)scales[2] : 1, (int)scales[^1]);
-            return Append(x, new UpsamplingSpec(node.Name, shape, new Shape(shape.Channels, shape.Height * scale.Height, shape.Width * scale.Width))
+            var scale = new Triple(x.Rank == 5 ? (int)scales[2] : 1, x.Rank >= 4 ? (int)scales[^2] : 1, (int)scales[^1]);
+            return Append(x, new UpsamplingSpec(node.Name, shape, new Shape(shape.Channels, shape.Depth * scale.Depth, shape.Height * scale.Height, shape.Width * scale.Width))
             {
                 Scale = scale,
-                Mode = upsampling
+                Mode = upsampling,
+                ThreeDimensional = x.Rank == 5
             }, x.Rank);
         }
 
@@ -660,12 +741,12 @@ namespace ANN.Net.Onnx
 
         /// <summary>
         /// A Flatten, Reshape, Squeeze or Unsqueeze that keeps the batch first: to [batch, values] it flattens, to rank 3
-        /// or 4 it gives the values the shape of an image, which needs a reshape layer unless the shape stays the same
+        /// or 4 it gives the values the shape of an image, to rank 5 that of a volume, which needs a reshape layer unless the shape stays the same
         /// </summary>
         private Tensor Reshape(OnnxNode node, Tensor x, Dim[] target)
         {
             Shape shape = Shape(x);
-            if (target.Length < 2 || target.Length > 4) throw Unsupported(node, "only shapes of rank 2 to 4 with the batch first are supported");
+            if (target.Length < 2 || target.Length > 5) throw Unsupported(node, "only shapes of rank 2 to 5 with the batch first are supported");
 
             // the batch dimension, or -1 for it when the rest is known
             bool inferBatch = target[0].IsKnown && target[0].Value == -1;
@@ -685,7 +766,12 @@ namespace ANN.Net.Onnx
 
             if (sizes.Length == 1) return new Tensor(x.Chain, Layout.Flat, 2);
 
-            Shape image = sizes.Length == 3 ? new Shape(sizes[0], sizes[1], sizes[2]) : new Shape(sizes[0], 1, sizes[1]);
+            Shape image = sizes.Length switch
+            {
+                4 => new Shape(sizes[0], sizes[1], sizes[2], sizes[3]),
+                3 => new Shape(sizes[0], sizes[1], sizes[2]),
+                _ => new Shape(sizes[0], 1, sizes[1])
+            };
             if (x.Chain == null && !inputFixed)
             {
                 inputShape = image;
@@ -704,11 +790,14 @@ namespace ANN.Net.Onnx
         {
             var columns = new int[shape.Size];
             int k = 0;
-            for (int y = 0; y < shape.Height; y++)
+            for (int z = 0; z < shape.Depth; z++)
             {
-                for (int x = 0; x < shape.Width; x++)
+                for (int y = 0; y < shape.Height; y++)
                 {
-                    for (int c = 0; c < shape.Channels; c++) columns[k++] = shape.Index(c, y, x);
+                    for (int x = 0; x < shape.Width; x++)
+                    {
+                        for (int c = 0; c < shape.Channels; c++) columns[k++] = shape.Index(c, z, y, x);
+                    }
                 }
             }
 
@@ -720,8 +809,8 @@ namespace ANN.Net.Onnx
             long[] permutation = OnnxConversion.Ints(node, "perm", Enumerable.Range(0, x.Rank).Reverse().Select(v => (long)v).ToArray());
             if (permutation.SequenceEqual(Enumerable.Range(0, x.Rank).Select(v => (long)v))) return x;
 
-            long[] toChannelsLast = x.Rank == 4 ? new long[] { 0, 2, 3, 1 } : new long[] { 0, 2, 1 };
-            long[] toChannelsFirst = x.Rank == 4 ? new long[] { 0, 3, 1, 2 } : new long[] { 0, 2, 1 };
+            long[] toChannelsLast = Enumerable.Range(2, x.Rank - 2).Append(1).Prepend(0).Select(v => (long)v).ToArray();
+            long[] toChannelsFirst = new long[] { 0, x.Rank - 1 }.Concat(Enumerable.Range(1, x.Rank - 2).Select(v => (long)v)).ToArray();
             if (x.Layout == Layout.Spatial && x.Rank > 2 && permutation.SequenceEqual(toChannelsLast)) return new Tensor(x.Chain, Layout.ChannelsLast, x.Rank);
             if (x.Layout == Layout.ChannelsLast && permutation.SequenceEqual(toChannelsFirst)) return new Tensor(x.Chain, Layout.Spatial, x.Rank);
             throw Unsupported(node, "only transposes between channels first and channels last are supported");
@@ -824,7 +913,7 @@ namespace ANN.Net.Onnx
         private Tensor Residual(OnnxNode node, Tensor[] operands)
         {
             if (operands.Length != 2 || operands.Any(o => o.Layout != Layout.Spatial || o.Rank != 4))
-                throw Unsupported(node, "only the residual Add of two images is supported");
+                throw Unsupported(node, "only the residual Add of two images is supported; 3-D residual blocks are not supported");
 
             List<Chain> left = Path(operands[0].Chain), right = Path(operands[1].Chain);
             int common = 0;
@@ -980,19 +1069,38 @@ namespace ANN.Net.Onnx
             {
             }
 
-            public int KernelHeight { get; init; }
+            /// <summary>
+            /// Frames, rows and columns of the kernel; one frame for 1-D and 2-D convolutions
+            /// </summary>
+            public Triple Kernel { get; init; }
 
-            public int KernelWidth { get; init; }
+            public int KernelHeight => Kernel.Height;
 
+            public int KernelWidth => Kernel.Width;
+
+            /// <summary>
+            /// Stride, padding and dilation of the rows and columns of a 1-D or 2-D convolution
+            /// </summary>
             public Pair Stride { get; init; }
 
             public Pair Padding { get; init; }
 
             public Pair Dilation { get; init; }
 
+            /// <summary>
+            /// Stride, padding and dilation of all three axes of a 3-D convolution
+            /// </summary>
+            public Triple Stride3 { get; init; }
+
+            public Triple Padding3 { get; init; }
+
+            public Triple Dilation3 { get; init; }
+
             public int Groups { get; init; }
 
             public bool OneDimensional { get; init; }
+
+            public bool ThreeDimensional { get; init; }
 
             public float[] Weights { get; init; }
 
@@ -1006,6 +1114,18 @@ namespace ANN.Net.Onnx
 
             public override ConvolutionalLayerSettings Settings()
             {
+                if (ThreeDimensional)
+                {
+                    return new Convolution3DLayerSettings
+                    {
+                        Filters = Output.Channels, KernelDepth = Kernel.Depth, KernelHeight = Kernel.Height, KernelWidth = Kernel.Width,
+                        StrideDepth = Stride3.Depth, StrideHeight = Stride3.Height, StrideWidth = Stride3.Width,
+                        PaddingDepth = Padding3.Depth, PaddingHeight = Padding3.Height, PaddingWidth = Padding3.Width,
+                        DilationDepth = Dilation3.Depth, DilationHeight = Dilation3.Height, DilationWidth = Dilation3.Width,
+                        Groups = Groups, ActivationType = ActivationType, UseBias = HasBias
+                    };
+                }
+
                 if (OneDimensional)
                 {
                     return new Convolution1DLayerSettings
@@ -1037,15 +1157,15 @@ namespace ANN.Net.Onnx
             {
             }
 
-            public int KernelHeight { get; init; }
+            public Triple Kernel { get; init; }
 
-            public int KernelWidth { get; init; }
+            public Triple Stride { get; init; }
 
-            public int Stride { get; init; }
+            public Triple Padding { get; init; }
 
-            public int Padding { get; init; }
+            public Triple OutputPadding { get; init; }
 
-            public int OutputPadding { get; init; }
+            public bool ThreeDimensional { get; init; }
 
             public float[] Weights { get; init; }
 
@@ -1057,11 +1177,26 @@ namespace ANN.Net.Onnx
 
             public LayerSpec Biased(float[] bias) => With<TransposedConvolutionSpec>(x => x.Bias = bias);
 
-            public override ConvolutionalLayerSettings Settings() => new TransposedConvolutionLayerSettings
+            public override ConvolutionalLayerSettings Settings()
             {
-                Filters = Output.Channels, KernelHeight = KernelHeight, KernelWidth = KernelWidth, Stride = Stride, Padding = Padding,
-                OutputPadding = OutputPadding, ActivationType = ActivationType, UseBias = HasBias
-            };
+                if (ThreeDimensional)
+                {
+                    return new TransposedConvolution3DLayerSettings
+                    {
+                        Filters = Output.Channels, KernelDepth = Kernel.Depth, KernelHeight = Kernel.Height, KernelWidth = Kernel.Width,
+                        StrideDepth = Stride.Depth, StrideHeight = Stride.Height, StrideWidth = Stride.Width,
+                        PaddingDepth = Padding.Depth, PaddingHeight = Padding.Height, PaddingWidth = Padding.Width,
+                        OutputPaddingDepth = OutputPadding.Depth, OutputPaddingHeight = OutputPadding.Height, OutputPaddingWidth = OutputPadding.Width,
+                        ActivationType = ActivationType, UseBias = HasBias
+                    };
+                }
+
+                return new TransposedConvolutionLayerSettings
+                {
+                    Filters = Output.Channels, KernelHeight = Kernel.Height, KernelWidth = Kernel.Width, Stride = Stride.Height, Padding = Padding.Height,
+                    OutputPadding = OutputPadding.Height, ActivationType = ActivationType, UseBias = HasBias
+                };
+            }
 
             public override void Load(IConvolutionalLayer layer)
             {
@@ -1111,6 +1246,14 @@ namespace ANN.Net.Onnx
 
             public bool OneDimensional { get; private init; }
 
+            /// <summary>
+            /// Window, stride and padding of all three axes of 3-D pooling, which has no <see cref="Size"/>
+            /// </summary>
+            public (Triple Size, Triple Stride, Triple Padding)? Volume { get; private init; }
+
+            public static PoolingSpec Create3D(string node, Shape input, Shape output, PoolingType type, Triple size, Triple stride, Triple padding) =>
+                new PoolingSpec(node, input, output) { Type = type, Volume = (size, stride, padding) };
+
             public static PoolingSpec Create(OnnxNode node, Shape input, Shape output, PoolingType type, Pair size, Pair stride, Pair padding, bool oneDimensional)
             {
                 bool square = size.IsSquare && stride.IsSquare && padding.IsSquare;
@@ -1126,6 +1269,16 @@ namespace ANN.Net.Onnx
 
             public override ConvolutionalLayerSettings Settings()
             {
+                if (Volume is var (size, stride, padding))
+                {
+                    return new Pooling3DLayerSettings
+                    {
+                        Type = Type, SizeDepth = size.Depth, SizeHeight = size.Height, SizeWidth = size.Width,
+                        StrideDepth = stride.Depth, StrideHeight = stride.Height, StrideWidth = stride.Width,
+                        PaddingDepth = padding.Depth, PaddingHeight = padding.Height, PaddingWidth = padding.Width
+                    };
+                }
+
                 if (OneDimensional) return new Pooling1DLayerSettings { Type = Type, Size = Size.Width, Stride = Stride.Width, Padding = Padding.Width };
                 return new PoolingLayerSettings { Type = Type, Size = Size.Height, Stride = Stride.Height, Padding = Padding.Height };
             }
@@ -1158,11 +1311,15 @@ namespace ANN.Net.Onnx
             {
             }
 
-            public Pair Scale { get; init; }
+            public Triple Scale { get; init; }
 
             public UpsamplingMode Mode { get; init; }
 
-            public override ConvolutionalLayerSettings Settings() => new UpsamplingLayerSettings { ScaleHeight = Scale.Height, ScaleWidth = Scale.Width, Mode = Mode };
+            public bool ThreeDimensional { get; init; }
+
+            public override ConvolutionalLayerSettings Settings() => ThreeDimensional
+                ? new Upsampling3DLayerSettings { ScaleDepth = Scale.Depth, ScaleHeight = Scale.Height, ScaleWidth = Scale.Width, Mode = Mode }
+                : new UpsamplingLayerSettings { ScaleHeight = Scale.Height, ScaleWidth = Scale.Width, Mode = Mode };
 
             public override void Load(IConvolutionalLayer layer)
             {
@@ -1177,7 +1334,7 @@ namespace ANN.Net.Onnx
             {
             }
 
-            public override ConvolutionalLayerSettings Settings() => new ReshapeLayerSettings(Output.Channels, Output.Height, Output.Width);
+            public override ConvolutionalLayerSettings Settings() => new ReshapeLayerSettings(Output.Channels, Output.Depth, Output.Height, Output.Width);
 
             public override void Load(IConvolutionalLayer layer)
             {
@@ -1297,7 +1454,7 @@ namespace ANN.Net.Onnx
                 if (projects)
                 {
                     (ConvolutionSpec projection, NormalizationSpec normalization) = shortcutUnits[0];
-                    if (projection.KernelHeight != 1 || projection.KernelWidth != 1 || projection.Stride != new Pair(stride, stride) || projection.Padding != new Pair(0, 0)
+                    if (projection.ThreeDimensional || projection.KernelHeight != 1 || projection.KernelWidth != 1 || projection.Stride != new Pair(stride, stride) || projection.Padding != new Pair(0, 0)
                         || projection.Dilation != new Pair(1, 1) || projection.Groups != 1 || projection.Activation != null || normalization?.Activation != null)
                         return Fail("the shortcut must be a 1x1 convolution with the stride of the block and no activation", ref reason);
                 }
@@ -1322,7 +1479,7 @@ namespace ANN.Net.Onnx
 
             private static bool Is3x3(ConvolutionSpec convolution, int stride) =>
                 convolution.KernelHeight == 3 && convolution.KernelWidth == 3 && convolution.Stride == new Pair(stride, stride) && convolution.Padding == new Pair(1, 1)
-                && convolution.Dilation == new Pair(1, 1) && convolution.Groups == 1 && !convolution.OneDimensional;
+                && convolution.Dilation == new Pair(1, 1) && convolution.Groups == 1 && !convolution.OneDimensional && !convolution.ThreeDimensional;
 
             /// <summary>
             /// Splits a branch into convolutions, each followed by batch normalization or not

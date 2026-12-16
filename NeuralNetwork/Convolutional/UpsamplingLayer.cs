@@ -4,26 +4,49 @@ using ANN.Net.Abstractions.Enums;
 namespace ANN.Net.Convolutional
 {
     /// <summary>
-    /// Enlarges every channel by whole factors without weights. Every output reads at most two rows and two columns of
-    /// the input with weights that only depend on its position, so the layer keeps them in a table per axis
+    /// Enlarges every channel by whole factors without weights. Every output reads at most two frames, two rows and two
+    /// columns of the input with weights that only depend on its position, so the layer keeps them in a table per axis.
+    /// 2-D upsampling (nearest or bilinear) keeps the single frame of an image; 3-D upsampling (nearest or trilinear)
+    /// also enlarges the depth
     /// </summary>
     [Serializable]
     internal sealed class UpsamplingLayer : IConvolutionalLayer
     {
+        private readonly Axis frames;
         private readonly Axis rows;
         private readonly Axis columns;
 
+        /// <summary>
+        /// 2-D upsampling of an image
+        /// </summary>
         public UpsamplingLayer(Shape inputShape, Pair scale, UpsamplingMode mode)
+            : this(inputShape, Triple.Planar(1, scale), mode, false)
         {
-            if (scale.Height < 1 || scale.Width < 1) throw new ArgumentOutOfRangeException(nameof(scale), scale, "Must be at least 1");
+        }
+
+        /// <param name="threeDimensional">Whether the layer is what <c>Upsampling3DLayerSettings</c> builds</param>
+        public UpsamplingLayer(Shape inputShape, Triple scale, UpsamplingMode mode, bool threeDimensional)
+        {
+            if (!scale.All(x => x >= 1)) throw new ArgumentOutOfRangeException(nameof(scale), threeDimensional ? scale.ToString() : scale.Plane.ToString(), "Must be at least 1");
             if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown upsampling mode");
+            if (threeDimensional && mode == UpsamplingMode.Bilinear)
+                throw new ArgumentOutOfRangeException(nameof(mode), mode, "3-D upsampling is nearest or trilinear");
+            if (!threeDimensional && mode == UpsamplingMode.Trilinear)
+                throw new ArgumentOutOfRangeException(nameof(mode), mode, "Trilinear upsampling needs 3-D upsampling; 2-D upsampling is nearest or bilinear");
+            if (!threeDimensional && scale.Depth != 1) throw new ArgumentException("2-D upsampling has no depth; use 3-D upsampling", nameof(scale));
+            if (!threeDimensional && inputShape.Depth != 1)
+                throw new ArgumentException($"2-D layers need an input one frame deep, not the {inputShape} volume; use 3-D layers for volumes", nameof(inputShape));
 
             InputShape = inputShape;
-            OutputShape = new Shape(inputShape.Channels, checked(inputShape.Height * scale.Height), checked(inputShape.Width * scale.Width));
+            OutputShape = new Shape(inputShape.Channels, checked(inputShape.Depth * scale.Depth), checked(inputShape.Height * scale.Height),
+                                    checked(inputShape.Width * scale.Width));
             Scale = scale;
             Mode = mode;
-            rows = new Axis(inputShape.Height, scale.Height, mode);
-            columns = new Axis(inputShape.Width, scale.Width, mode);
+            IsThreeDimensional = threeDimensional;
+            UpsamplingMode axes = mode == UpsamplingMode.Nearest ? UpsamplingMode.Nearest : UpsamplingMode.Bilinear;
+            frames = new Axis(inputShape.Depth, scale.Depth, axes);
+            rows = new Axis(inputShape.Height, scale.Height, axes);
+            columns = new Axis(inputShape.Width, scale.Width, axes);
         }
 
         public IConvolutionalLayer Replicate(Optimizers.ReplicaContext context) => this;
@@ -32,9 +55,14 @@ namespace ANN.Net.Convolutional
 
         public Shape OutputShape { get; }
 
-        public Pair Scale { get; }
+        public Triple Scale { get; }
 
         public UpsamplingMode Mode { get; }
+
+        /// <summary>
+        /// Whether the layer is what <c>Upsampling3DLayerSettings</c> builds
+        /// </summary>
+        public bool IsThreeDimensional { get; }
 
         public Quad[] Propagate(Quad[] input)
         {
@@ -49,32 +77,53 @@ namespace ANN.Net.Convolutional
         {
             Shape output = OutputShape;
             var result = new float[output.Size];
-            int height = InputShape.Height, width = InputShape.Width;
+            int plane = InputShape.Height * InputShape.Width;
+            bool trilinear = Mode == UpsamplingMode.Trilinear;
+            float[] behind = trilinear ? new float[output.Width] : null;
             for (int c = 0; c < output.Channels; c++)
             {
-                int channel = c * height * width;
-                for (int oy = 0; oy < output.Height; oy++)
+                for (int oz = 0; oz < output.Depth; oz++)
                 {
-                    int top = channel + (rows.First[oy] * width), bottom = channel + (rows.Second[oy] * width);
-                    float upper = rows.FirstWeight[oy], lower = rows.SecondWeight[oy];
-                    int at = output.Index(c, oy, 0);
-                    for (int ox = 0; ox < output.Width; ox++)
+                    int front = ((c * InputShape.Depth) + frames.First[oz]) * plane, back = ((c * InputShape.Depth) + frames.Second[oz]) * plane;
+                    float near = frames.FirstWeight[oz], far = frames.SecondWeight[oz];
+                    for (int oy = 0; oy < output.Height; oy++)
                     {
-                        int left = columns.First[ox], right = columns.Second[ox];
-                        if (Mode == UpsamplingMode.Nearest)
-                        {
-                            result[at + ox] = input[top + left];
-                            continue;
-                        }
+                        int at = output.Index(c, oz, oy, 0);
+                        Row(input, result.AsSpan(at, output.Width), front, oy);
+                        if (!trilinear) continue;
 
-                        float near = columns.FirstWeight[ox], far = columns.SecondWeight[ox];
-                        result[at + ox] = (((input[top + left] * near) + (input[top + right] * far)) * upper)
-                                        + (((input[bottom + left] * near) + (input[bottom + right] * far)) * lower);
+                        // the two frames mixed by depth
+                        Span<float> row = result.AsSpan(at, output.Width);
+                        Row(input, behind, back, oy);
+                        for (int ox = 0; ox < output.Width; ox++) row[ox] = (row[ox] * near) + (behind[ox] * far);
                     }
                 }
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Output row <paramref name="oy"/> of the frame of the input that starts at <paramref name="frame"/>
+        /// </summary>
+        private void Row(ReadOnlySpan<float> input, Span<float> result, int frame, int oy)
+        {
+            int width = InputShape.Width;
+            int top = frame + (rows.First[oy] * width), bottom = frame + (rows.Second[oy] * width);
+            float upper = rows.FirstWeight[oy], lower = rows.SecondWeight[oy];
+            for (int ox = 0; ox < result.Length; ox++)
+            {
+                int left = columns.First[ox], right = columns.Second[ox];
+                if (Mode == UpsamplingMode.Nearest)
+                {
+                    result[ox] = input[top + left];
+                    continue;
+                }
+
+                float near = columns.FirstWeight[ox], far = columns.SecondWeight[ox];
+                result[ox] = (((input[top + left] * near) + (input[top + right] * far)) * upper)
+                           + (((input[bottom + left] * near) + (input[bottom + right] * far)) * lower);
+            }
         }
 
         /// <summary>
@@ -84,30 +133,19 @@ namespace ANN.Net.Convolutional
         {
             Shape output = OutputShape;
             var gradient = new float[InputShape.Size];
-            int height = InputShape.Height, width = InputShape.Width;
+            int plane = InputShape.Height * InputShape.Width;
+            bool trilinear = Mode == UpsamplingMode.Trilinear;
             for (int c = 0; c < output.Channels; c++)
             {
-                int channel = c * height * width;
-                for (int oy = 0; oy < output.Height; oy++)
+                for (int oz = 0; oz < output.Depth; oz++)
                 {
-                    int top = channel + (rows.First[oy] * width), bottom = channel + (rows.Second[oy] * width);
-                    float upper = rows.FirstWeight[oy], lower = rows.SecondWeight[oy];
-                    int at = output.Index(c, oy, 0);
-                    for (int ox = 0; ox < output.Width; ox++)
+                    int front = ((c * InputShape.Depth) + frames.First[oz]) * plane, back = ((c * InputShape.Depth) + frames.Second[oz]) * plane;
+                    float near = trilinear ? frames.FirstWeight[oz] : 1, far = frames.SecondWeight[oz];
+                    for (int oy = 0; oy < output.Height; oy++)
                     {
-                        float g = outputGradient[at + ox];
-                        int left = columns.First[ox], right = columns.Second[ox];
-                        if (Mode == UpsamplingMode.Nearest)
-                        {
-                            gradient[top + left] += g;
-                            continue;
-                        }
-
-                        float near = columns.FirstWeight[ox], far = columns.SecondWeight[ox];
-                        gradient[top + left] += g * upper * near;
-                        gradient[top + right] += g * upper * far;
-                        gradient[bottom + left] += g * lower * near;
-                        gradient[bottom + right] += g * lower * far;
+                        int at = output.Index(c, oz, oy, 0);
+                        BackRow(outputGradient, at, gradient, front, oy, near);
+                        if (trilinear) BackRow(outputGradient, at, gradient, back, oy, far);
                     }
                 }
             }
@@ -116,11 +154,39 @@ namespace ANN.Net.Convolutional
         }
 
         /// <summary>
+        /// Adds output row <paramref name="oy"/>'s gradient, times <paramref name="share"/>, to the frame of the input
+        /// that starts at <paramref name="frame"/>
+        /// </summary>
+        private void BackRow(Quad[] outputGradient, int at, float[] gradient, int frame, int oy, float share)
+        {
+            int width = InputShape.Width;
+            int top = frame + (rows.First[oy] * width), bottom = frame + (rows.Second[oy] * width);
+            float upper = rows.FirstWeight[oy], lower = rows.SecondWeight[oy];
+            for (int ox = 0; ox < OutputShape.Width; ox++)
+            {
+                float g = (float)outputGradient[at + ox] * share;
+                int left = columns.First[ox], right = columns.Second[ox];
+                if (Mode == UpsamplingMode.Nearest)
+                {
+                    gradient[top + left] += g;
+                    continue;
+                }
+
+                float near = columns.FirstWeight[ox], far = columns.SecondWeight[ox];
+                gradient[top + left] += g * upper * near;
+                gradient[top + right] += g * upper * far;
+                gradient[bottom + left] += g * lower * near;
+                gradient[bottom + right] += g * lower * far;
+            }
+        }
+
+        /// <summary>
         /// The two input positions every output position of one axis reads, and their weights
         /// </summary>
         [Serializable]
         private sealed class Axis
         {
+            /// <param name="mode">Nearest, or Bilinear for linear interpolation along this axis</param>
             public Axis(int length, int scale, UpsamplingMode mode)
             {
                 int outputs = length * scale;

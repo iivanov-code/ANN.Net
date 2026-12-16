@@ -7,7 +7,8 @@ namespace ANN.Net.Abstractions.Interfaces
     /// <summary>
     /// Convolutional network built by <c>NetworkFactory.BuildConvolutional</c>. <see cref="INetwork.Propagate"/> takes one
     /// image as a flat array of <see cref="InputChannels"/> x <see cref="InputHeight"/> x <see cref="InputWidth"/> values in
-    /// channel, row, column order; <see cref="INetwork.Backpropagate"/> trains on that image and returns its loss
+    /// channel, row, column order (a volume as <see cref="InputChannels"/> x <see cref="InputDepth"/> x
+    /// <see cref="InputHeight"/> x <see cref="InputWidth"/> values in channel, frame, row, column order); <see cref="INetwork.Backpropagate"/> trains on that image and returns its loss
     /// </summary>
     public interface IConvolutionalNetwork : INetwork, IVectorNetwork, ITrainingMode
     {
@@ -28,6 +29,11 @@ namespace ANN.Net.Abstractions.Interfaces
         new long ParameterCount { get; }
 
         int InputChannels { get; }
+
+        /// <summary>
+        /// Frames of a volume; 1 for images
+        /// </summary>
+        int InputDepth { get; }
 
         int InputHeight { get; }
 
