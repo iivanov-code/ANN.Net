@@ -3,7 +3,7 @@
 namespace ANN.Net.Convolutional
 {
     /// <summary>
-    /// Average of every channel over all its positions
+    /// Average of every channel over all its positions, the frames of a volume included
     /// </summary>
     [Serializable]
     internal sealed class GlobalAveragePoolingLayer : IConvolutionalLayer
@@ -20,7 +20,7 @@ namespace ANN.Net.Convolutional
 
         public Shape OutputShape { get; }
 
-        private int Positions => InputShape.Height * InputShape.Width;
+        private int Positions => InputShape.Positions;
 
         public Quad[] Propagate(Quad[] input)
         {

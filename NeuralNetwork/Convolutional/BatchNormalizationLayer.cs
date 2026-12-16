@@ -7,7 +7,7 @@ using ANN.Net.Optimizers;
 namespace ANN.Net.Convolutional
 {
     /// <summary>
-    /// Batch normalization of every channel over its positions, followed by an activation. In training mode the mean and
+    /// Batch normalization of every channel over its positions (all frames, rows and columns of a volume), followed by an activation. In training mode the mean and
     /// (biased) variance of the current image are used and the running averages are updated with the unbiased variance,
     /// as in PyTorch with a batch of one; otherwise the running averages are used
     /// </summary>
@@ -106,7 +106,7 @@ namespace ANN.Net.Convolutional
 
         public Quad[] Propagate(Quad[] input)
         {
-            int positions = InputShape.Height * InputShape.Width;
+            int positions = InputShape.Positions;
             trainedLast = mode.Training;
             normalized = new Quad[input.Length];
             inverseDeviations = new double[InputShape.Channels];
@@ -167,7 +167,7 @@ namespace ANN.Net.Convolutional
             if (normalized == null) throw new InvalidOperationException("Propagate must be called before Backpropagate");
 
             Quad[] gradient = activation.Backpropagate(outputGradient);
-            int positions = InputShape.Height * InputShape.Width;
+            int positions = InputShape.Positions;
             var inputGradient = new Quad[gradient.Length];
             var gammaGradients = new Quad[InputShape.Channels];
             var betaGradients = new Quad[InputShape.Channels];

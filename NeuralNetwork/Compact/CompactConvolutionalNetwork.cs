@@ -32,7 +32,7 @@ namespace ANN.Net.Compact
             foreach (IOperation operation in operations) operation.Seal(threshold, options.Precision);
 
             softMax = network.OutputApplySoftMax;
-            InputCount = network.InputChannels * network.InputHeight * network.InputWidth;
+            InputCount = network.InputSize;
             OutputCount = network.OutputDimension;
             ParameterCount = operations.Sum(x => x.ParameterCount);
             SizeInBytes = operations.Sum(x => x.SizeInBytes);
@@ -99,6 +99,11 @@ namespace ANN.Net.Compact
                     8 => Convolution.Read(reader, precision, general: true),
                     9 => Pooling.Read(reader, general: true),
                     10 => Upsampling.Read(reader),
+                    11 => Convolution.ReadVolumetric(reader, precision),
+                    12 => TransposedConvolution.ReadVolumetric(reader, precision),
+                    13 => Pooling.ReadVolumetric(reader),
+                    14 => Upsampling.ReadVolumetric(reader),
+                    15 => GlobalAverage.ReadVolumetric(reader),
                     _ => throw new InvalidDataException($"Unknown operation {kind}")
                 };
 
@@ -122,6 +127,42 @@ namespace ANN.Net.Compact
             writer.Write(shape.Channels);
             writer.Write(shape.Height);
             writer.Write(shape.Width);
+        }
+
+        /// <summary>
+        /// A shape with its depth, for the operations of 3-D layers
+        /// </summary>
+        private static Shape ReadVolume(BinaryReader reader)
+        {
+            int channels = reader.ReadInt32(), depth = reader.ReadInt32();
+            Shape plane = ReadPlane(reader, channels);
+            var shape = new Shape(channels, depth, plane.Height, plane.Width);
+            CompactIO.Require(depth > 0 && (long)shape.Channels * depth * shape.Height * shape.Width <= int.MaxValue, $"Invalid shape {shape}");
+            return shape;
+        }
+
+        private static Shape ReadPlane(BinaryReader reader, int channels)
+        {
+            var shape = new Shape(channels, reader.ReadInt32(), reader.ReadInt32());
+            CompactIO.Require(shape.Channels > 0 && shape.Height > 0 && shape.Width > 0, $"Invalid shape {shape}");
+            return shape;
+        }
+
+        private static void WriteVolume(BinaryWriter writer, Shape shape)
+        {
+            writer.Write(shape.Channels);
+            writer.Write(shape.Depth);
+            writer.Write(shape.Height);
+            writer.Write(shape.Width);
+        }
+
+        private static Triple ReadTriple(BinaryReader reader) => new Triple(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
+
+        private static void WriteTriple(BinaryWriter writer, Triple value)
+        {
+            writer.Write(value.Depth);
+            writer.Write(value.Height);
+            writer.Write(value.Width);
         }
 
         public int InputCount { get; }
@@ -308,8 +349,8 @@ namespace ANN.Net.Compact
 
         /// <summary>
         /// Convolution as one matrix product per output position and group: the input patch under the kernel (the
-        /// channels of the group x kernel height x kernel width values, 0 outside the image) times the weights of the
-        /// group's filters
+        /// channels of the group x kernel depth x kernel height x kernel width values, 0 outside the input) times the
+        /// weights of the group's filters. A 2-D convolution has a kernel one frame deep over an image one frame deep
         /// </summary>
         private sealed class Convolution : IOperation
         {
@@ -317,8 +358,8 @@ namespace ANN.Net.Compact
             private static float[] buffer;
 
             private readonly Shape input, output;
-            private readonly int kernelHeight, kernelWidth, groups;
-            private readonly Pair stride, padding, dilation;
+            private readonly Triple kernel, stride, padding, dilation;
+            private readonly int groups;
             private readonly float[] bias;
             private readonly CompactActivation activation;
             private float[][] transposed;
@@ -329,13 +370,12 @@ namespace ANN.Net.Compact
             {
             }
 
-            private Convolution(Shape input, Shape output, int kernelHeight, int kernelWidth, Pair stride, Pair padding, Pair dilation, int groups,
+            private Convolution(Shape input, Shape output, Triple kernel, Triple stride, Triple padding, Triple dilation, int groups,
                                 float[] bias, ActivationTypes activationType, WeightMatrix[] weights)
             {
                 this.input = input;
                 this.output = output;
-                this.kernelHeight = kernelHeight;
-                this.kernelWidth = kernelWidth;
+                this.kernel = kernel;
                 this.stride = stride;
                 this.padding = padding;
                 this.dilation = dilation;
@@ -351,19 +391,34 @@ namespace ANN.Net.Compact
 
             private int FiltersPerGroup => output.Channels / groups;
 
-            private int PatchSize => input.Channels / groups * kernelHeight * kernelWidth;
+            private int PatchSize => input.Channels / groups * kernel.Volume;
+
+            /// <summary>
+            /// Whether the convolution has a depth, which the 2-D operation 8 cannot store
+            /// </summary>
+            private bool Volumetric => input.Depth != 1 || output.Depth != 1 || kernel.Depth != 1 || stride.Depth != 1 || padding.Depth != 0 || dilation.Depth != 1;
 
             public void Write(BinaryWriter writer)
             {
-                writer.Write((byte)8);
-                WriteShape(writer, input);
-                WriteShape(writer, output);
-                writer.Write(kernelHeight);
-                writer.Write(kernelWidth);
-                foreach (Pair pair in new[] { stride, padding, dilation })
+                if (Volumetric)
                 {
-                    writer.Write(pair.Height);
-                    writer.Write(pair.Width);
+                    writer.Write((byte)11);
+                    WriteVolume(writer, input);
+                    WriteVolume(writer, output);
+                    foreach (Triple value in new[] { kernel, stride, padding, dilation }) WriteTriple(writer, value);
+                }
+                else
+                {
+                    writer.Write((byte)8);
+                    WriteShape(writer, input);
+                    WriteShape(writer, output);
+                    writer.Write(kernel.Height);
+                    writer.Write(kernel.Width);
+                    foreach (Pair pair in new[] { stride.Plane, padding.Plane, dilation.Plane })
+                    {
+                        writer.Write(pair.Height);
+                        writer.Write(pair.Width);
+                    }
                 }
 
                 writer.Write(groups);
@@ -393,36 +448,53 @@ namespace ANN.Net.Compact
                     padding = reader.ReadInt32();
                 }
 
+                return Read(reader, precision, input, output, new Triple(1, kernelHeight, kernelWidth), Triple.Planar(1, stride), Triple.Planar(0, padding),
+                            Triple.Planar(1, dilation), groups);
+            }
+
+            /// <summary>
+            /// Operation 11: a convolution with a depth (3-D)
+            /// </summary>
+            public static Convolution ReadVolumetric(BinaryReader reader, WeightPrecision precision)
+            {
+                Shape input = ReadVolume(reader), output = ReadVolume(reader);
+                Triple kernel = ReadTriple(reader), stride = ReadTriple(reader), padding = ReadTriple(reader), dilation = ReadTriple(reader);
+                return Read(reader, precision, input, output, kernel, stride, padding, dilation, reader.ReadInt32());
+            }
+
+            private static Convolution Read(BinaryReader reader, WeightPrecision precision, Shape input, Shape output, Triple kernel, Triple stride, Triple padding,
+                                            Triple dilation, int groups)
+            {
                 float[] bias = reader.ReadArray<float>(true);
                 ActivationTypes activation = reader.ReadActivation();
 
-                CompactIO.Require(kernelHeight > 0 && kernelWidth > 0 && stride.Height > 0 && stride.Width > 0 && padding.Height >= 0 && padding.Width >= 0
-                                  && dilation.Height > 0 && dilation.Width > 0, "Invalid convolution");
+                CompactIO.Require(kernel.All(x => x > 0) && stride.All(x => x > 0) && padding.All(x => x >= 0) && dilation.All(x => x > 0), "Invalid convolution");
                 CompactIO.Require(groups > 0 && input.Channels % groups == 0 && output.Channels % groups == 0, "Invalid convolution groups");
-                int extentHeight = (dilation.Height * (kernelHeight - 1)) + 1, extentWidth = (dilation.Width * (kernelWidth - 1)) + 1;
-                CompactIO.Require(input.Height + (2 * padding.Height) >= extentHeight && input.Width + (2 * padding.Width) >= extentWidth
-                                  && output.Height == ((input.Height + (2 * padding.Height) - extentHeight) / stride.Height) + 1
-                                  && output.Width == ((input.Width + (2 * padding.Width) - extentWidth) / stride.Width) + 1, "The convolution output does not fit its input");
+                var extent = new Triple((dilation.Depth * (kernel.Depth - 1)) + 1, (dilation.Height * (kernel.Height - 1)) + 1, (dilation.Width * (kernel.Width - 1)) + 1);
+                CompactIO.Require(input.Depth + (2 * padding.Depth) >= extent.Depth && input.Height + (2 * padding.Height) >= extent.Height
+                                  && input.Width + (2 * padding.Width) >= extent.Width
+                                  && output.Depth == ((input.Depth + (2 * padding.Depth) - extent.Depth) / stride.Depth) + 1
+                                  && output.Height == ((input.Height + (2 * padding.Height) - extent.Height) / stride.Height) + 1
+                                  && output.Width == ((input.Width + (2 * padding.Width) - extent.Width) / stride.Width) + 1, "The convolution output does not fit its input");
                 CompactIO.Require(bias == null || bias.Length == output.Channels, "The convolution needs one bias per filter");
 
                 var weights = new WeightMatrix[groups];
                 for (int g = 0; g < groups; g++)
                 {
                     weights[g] = WeightMatrix.Read(reader);
-                    CompactIO.Require(weights[g].Rows == input.Channels / groups * kernelHeight * kernelWidth && weights[g].Columns == output.Channels / groups
+                    CompactIO.Require(weights[g].Rows == input.Channels / groups * kernel.Volume && weights[g].Columns == output.Channels / groups
                                       && weights[g].Precision == precision, "The convolution weights do not fit its kernel");
                 }
 
-                return new Convolution(input, output, kernelHeight, kernelWidth, stride, padding, dilation, groups, bias, activation, weights);
+                return new Convolution(input, output, kernel, stride, padding, dilation, groups, bias, activation, weights);
             }
 
-            /// <param name="filterWeights">Filter by filter, as the layer keeps them: [filter, channel of its group, ky, kx]</param>
+            /// <param name="filterWeights">Filter by filter, as the layer keeps them: [filter, channel of its group, kd, ky, kx]</param>
             private Convolution(ConvolutionLayer layer, float[] filterWeights, float[] bias, ActivationTypes activationType)
             {
                 input = layer.InputShape;
                 output = layer.OutputShape;
-                kernelHeight = layer.KernelHeight;
-                kernelWidth = layer.KernelWidth;
+                kernel = layer.Kernel;
                 stride = layer.Stride;
                 padding = layer.Padding;
                 dilation = layer.Dilation;
@@ -487,15 +559,16 @@ namespace ANN.Net.Compact
             public float[] Run(float[] values, bool parallel)
             {
                 var result = new float[output.Size];
-                long work = (long)output.Height * output.Width * PatchSize * output.Channels;
+                int rows = output.Depth * output.Height;
+                long work = (long)output.Positions * PatchSize * output.Channels;
 
-                if (parallel && Environment.ProcessorCount > 1 && output.Height > 1 && work >= ParallelWork)
+                if (parallel && Environment.ProcessorCount > 1 && rows > 1 && work >= ParallelWork)
                 {
-                    Parallel.For(0, output.Height, oy => Rows(values, result, oy, oy + 1));
+                    Parallel.For(0, rows, row => Rows(values, result, row, row + 1));
                 }
                 else
                 {
-                    Rows(values, result, 0, output.Height);
+                    Rows(values, result, 0, rows);
                 }
 
                 Activate(activation, result);
@@ -508,9 +581,12 @@ namespace ANN.Net.Compact
             /// </summary>
             private const int Tile = 16;
 
+            /// <summary>
+            /// Output rows <paramref name="firstRow"/> to <paramref name="endRow"/>, counting the rows of all frames
+            /// </summary>
             private void Rows(float[] values, float[] result, int firstRow, int endRow)
             {
-                int filters = FiltersPerGroup, positions = output.Height * output.Width;
+                int filters = FiltersPerGroup, positions = output.Positions, plane = output.Height * output.Width;
                 int patchSize = PatchSize;
 
                 int needed = Tile * (patchSize + filters);
@@ -526,8 +602,8 @@ namespace ANN.Net.Compact
                     {
                         for (int t = 0; t < count; t++)
                         {
-                            int position = first + t;
-                            Patch(values, g, position / output.Width, position % output.Width, patches.Slice(t * patchSize, patchSize));
+                            int position = first + t, inPlane = position % plane;
+                            Patch(values, g, position / plane, inPlane / output.Width, inPlane % output.Width, patches.Slice(t * patchSize, patchSize));
 
                             Span<float> sum = sums.Slice(t * filters, filters);
                             if (bias == null) sum.Clear();
@@ -546,39 +622,52 @@ namespace ANN.Net.Compact
             }
 
             /// <summary>
-            /// Input values of group <paramref name="group"/> under the kernel at output position (oy, ox), channel by
-            /// channel, 0 outside the image
+            /// Input values of group <paramref name="group"/> under the kernel at output position (oz, oy, ox), channel by
+            /// channel, 0 outside the input
             /// </summary>
-            private void Patch(float[] values, int group, int oy, int ox, Span<float> patch)
+            private void Patch(float[] values, int group, int oz, int oy, int ox, Span<float> patch)
             {
-                int channels = input.Channels / groups, height = input.Height, width = input.Width;
-                int top = (oy * stride.Height) - padding.Height, left = (ox * stride.Width) - padding.Width;
+                int channels = input.Channels / groups, depth = input.Depth, height = input.Height, width = input.Width;
+                int front = (oz * stride.Depth) - padding.Depth, top = (oy * stride.Height) - padding.Height, left = (ox * stride.Width) - padding.Width;
+                int frameSize = kernel.Height * kernel.Width;
                 int k = 0;
                 for (int c = 0; c < channels; c++)
                 {
-                    int channelStart = ((group * channels) + c) * height * width;
-                    for (int ky = 0; ky < kernelHeight; ky++)
+                    int channelStart = ((group * channels) + c) * depth * height * width;
+                    for (int kz = 0; kz < kernel.Depth; kz++)
                     {
-                        int iy = top + (ky * dilation.Height);
-                        if (iy < 0 || iy >= height)
+                        int iz = front + (kz * dilation.Depth);
+                        if (iz < 0 || iz >= depth)
                         {
-                            patch.Slice(k, kernelWidth).Clear();
-                            k += kernelWidth;
+                            patch.Slice(k, frameSize).Clear();
+                            k += frameSize;
                             continue;
                         }
 
-                        int rowStart = channelStart + (iy * width);
-                        if (dilation.Width == 1 && left >= 0 && left + kernelWidth <= width)
+                        int frameStart = channelStart + (iz * height * width);
+                        for (int ky = 0; ky < kernel.Height; ky++)
                         {
-                            values.AsSpan(rowStart + left, kernelWidth).CopyTo(patch.Slice(k, kernelWidth));
-                            k += kernelWidth;
-                            continue;
-                        }
+                            int iy = top + (ky * dilation.Height);
+                            if (iy < 0 || iy >= height)
+                            {
+                                patch.Slice(k, kernel.Width).Clear();
+                                k += kernel.Width;
+                                continue;
+                            }
 
-                        for (int kx = 0; kx < kernelWidth; kx++)
-                        {
-                            int ix = left + (kx * dilation.Width);
-                            patch[k++] = ix >= 0 && ix < width ? values[rowStart + ix] : 0;
+                            int rowStart = frameStart + (iy * width);
+                            if (dilation.Width == 1 && left >= 0 && left + kernel.Width <= width)
+                            {
+                                values.AsSpan(rowStart + left, kernel.Width).CopyTo(patch.Slice(k, kernel.Width));
+                                k += kernel.Width;
+                                continue;
+                            }
+
+                            for (int kx = 0; kx < kernel.Width; kx++)
+                            {
+                                int ix = left + (kx * dilation.Width);
+                                patch[k++] = ix >= 0 && ix < width ? values[rowStart + ix] : 0;
+                            }
                         }
                     }
                 }
@@ -587,7 +676,8 @@ namespace ANN.Net.Compact
 
         /// <summary>
         /// Transposed convolution as one matrix product per input position: the input channels at that position times
-        /// the weights [channel, filter · kernel] give the filters' kernels to add to the output around it
+        /// the weights [channel, filter · kernel] give the filters' kernels to add to the output around it. A 2-D one has
+        /// a kernel one frame deep over an image one frame deep
         /// </summary>
         private sealed class TransposedConvolution : IOperation
         {
@@ -595,7 +685,7 @@ namespace ANN.Net.Compact
             private static float[] buffer;
 
             private readonly Shape input, output;
-            private readonly int kernelHeight, kernelWidth, stride, padding, outputPadding;
+            private readonly Triple kernel, stride, padding, outputPadding;
             private readonly float[] bias;
             private readonly CompactActivation activation;
             private float[] pending;
@@ -605,8 +695,7 @@ namespace ANN.Net.Compact
             {
                 input = layer.InputShape;
                 output = layer.OutputShape;
-                kernelHeight = layer.KernelHeight;
-                kernelWidth = layer.KernelWidth;
+                kernel = layer.Kernel;
                 stride = layer.Stride;
                 padding = layer.Padding;
                 outputPadding = layer.OutputPadding;
@@ -615,13 +704,12 @@ namespace ANN.Net.Compact
                 pending = Floats(layer.Weights);
             }
 
-            private TransposedConvolution(Shape input, Shape output, int kernelHeight, int kernelWidth, int stride, int padding, int outputPadding,
+            private TransposedConvolution(Shape input, Shape output, Triple kernel, Triple stride, Triple padding, Triple outputPadding,
                                           float[] bias, ActivationTypes activationType, WeightMatrix weights)
             {
                 this.input = input;
                 this.output = output;
-                this.kernelHeight = kernelHeight;
-                this.kernelWidth = kernelWidth;
+                this.kernel = kernel;
                 this.stride = stride;
                 this.padding = padding;
                 this.outputPadding = outputPadding;
@@ -634,16 +722,34 @@ namespace ANN.Net.Compact
 
             public int OutputSize => output.Size;
 
+            /// <summary>
+            /// Whether operation 7, with no depth and the same stride, padding and output padding for rows and columns,
+            /// cannot store it
+            /// </summary>
+            private bool Volumetric => input.Depth != 1 || output.Depth != 1 || kernel.Depth != 1 || stride.Depth != 1 || padding.Depth != 0 || outputPadding.Depth != 0
+                                       || !stride.IsSquare || !padding.IsSquare || !outputPadding.IsSquare;
+
             public void Write(BinaryWriter writer)
             {
-                writer.Write((byte)7);
-                WriteShape(writer, input);
-                WriteShape(writer, output);
-                writer.Write(kernelHeight);
-                writer.Write(kernelWidth);
-                writer.Write(stride);
-                writer.Write(padding);
-                writer.Write(outputPadding);
+                if (Volumetric)
+                {
+                    writer.Write((byte)12);
+                    WriteVolume(writer, input);
+                    WriteVolume(writer, output);
+                    foreach (Triple value in new[] { kernel, stride, padding, outputPadding }) WriteTriple(writer, value);
+                }
+                else
+                {
+                    writer.Write((byte)7);
+                    WriteShape(writer, input);
+                    WriteShape(writer, output);
+                    writer.Write(kernel.Height);
+                    writer.Write(kernel.Width);
+                    writer.Write(stride.Height);
+                    writer.Write(padding.Height);
+                    writer.Write(outputPadding.Height);
+                }
+
                 writer.WriteArray(bias);
                 writer.Write((int)activation.Type);
                 weights.Write(writer);
@@ -654,26 +760,45 @@ namespace ANN.Net.Compact
                 Shape input = ReadShape(reader), output = ReadShape(reader);
                 int kernelHeight = reader.ReadInt32(), kernelWidth = reader.ReadInt32(), stride = reader.ReadInt32();
                 int padding = reader.ReadInt32(), outputPadding = reader.ReadInt32();
+                return Read(reader, precision, input, output, new Triple(1, kernelHeight, kernelWidth), new Triple(1, stride, stride), new Triple(0, padding, padding),
+                            new Triple(0, outputPadding, outputPadding));
+            }
+
+            /// <summary>
+            /// Operation 12: a transposed convolution with a depth or different values per axis
+            /// </summary>
+            public static TransposedConvolution ReadVolumetric(BinaryReader reader, WeightPrecision precision)
+            {
+                Shape input = ReadVolume(reader), output = ReadVolume(reader);
+                Triple kernel = ReadTriple(reader), stride = ReadTriple(reader), padding = ReadTriple(reader), outputPadding = ReadTriple(reader);
+                return Read(reader, precision, input, output, kernel, stride, padding, outputPadding);
+            }
+
+            private static TransposedConvolution Read(BinaryReader reader, WeightPrecision precision, Shape input, Shape output, Triple kernel, Triple stride,
+                                                      Triple padding, Triple outputPadding)
+            {
                 float[] bias = reader.ReadArray<float>(true);
                 ActivationTypes activation = reader.ReadActivation();
                 WeightMatrix weights = WeightMatrix.Read(reader);
 
-                CompactIO.Require(kernelHeight > 0 && kernelWidth > 0 && stride > 0 && padding >= 0 && outputPadding >= 0 && outputPadding < stride,
+                CompactIO.Require(kernel.All(x => x > 0) && stride.All(x => x > 0) && padding.All(x => x >= 0) && outputPadding.All(x => x >= 0)
+                                  && outputPadding.Depth < stride.Depth && outputPadding.Height < stride.Height && outputPadding.Width < stride.Width,
                                   "Invalid transposed convolution");
-                CompactIO.Require(output.Height == ((input.Height - 1) * stride) - (2 * padding) + kernelHeight + outputPadding
-                                  && output.Width == ((input.Width - 1) * stride) - (2 * padding) + kernelWidth + outputPadding,
+                CompactIO.Require(output.Depth == ((input.Depth - 1) * stride.Depth) - (2 * padding.Depth) + kernel.Depth + outputPadding.Depth
+                                  && output.Height == ((input.Height - 1) * stride.Height) - (2 * padding.Height) + kernel.Height + outputPadding.Height
+                                  && output.Width == ((input.Width - 1) * stride.Width) - (2 * padding.Width) + kernel.Width + outputPadding.Width,
                                   "The transposed convolution output does not fit its input");
-                CompactIO.Require(weights.Rows == input.Channels && weights.Columns == output.Channels * kernelHeight * kernelWidth && weights.Precision == precision,
+                CompactIO.Require(weights.Rows == input.Channels && weights.Columns == output.Channels * kernel.Volume && weights.Precision == precision,
                                   "The transposed convolution weights do not fit its kernel");
                 CompactIO.Require(bias == null || bias.Length == output.Channels, "The transposed convolution needs one bias per filter");
-                return new TransposedConvolution(input, output, kernelHeight, kernelWidth, stride, padding, outputPadding, bias, activation, weights);
+                return new TransposedConvolution(input, output, kernel, stride, padding, outputPadding, bias, activation, weights);
             }
 
             public IEnumerable<float[]> Weights => new[] { pending };
 
             public void Seal(float threshold, WeightPrecision precision)
             {
-                weights = WeightMatrix.Create(Pruned(pending, threshold), input.Channels, output.Channels * kernelHeight * kernelWidth, precision, owned: true);
+                weights = WeightMatrix.Create(Pruned(pending, threshold), input.Channels, output.Channels * kernel.Volume, precision, owned: true);
                 pending = null;
             }
 
@@ -685,48 +810,65 @@ namespace ANN.Net.Compact
 
             public float[] Run(float[] values, bool parallel)
             {
-                int channels = input.Channels, positions = input.Height * input.Width;
-                int filters = output.Channels, kernel = kernelHeight * kernelWidth, outputPositions = output.Height * output.Width;
+                int channels = input.Channels, positions = input.Positions;
+                int filters = output.Channels, volume = kernel.Volume, outputPositions = output.Positions;
                 var result = new float[output.Size];
                 if (bias != null)
                 {
                     for (int f = 0; f < filters; f++) Array.Fill(result, bias[f], f * outputPositions, outputPositions);
                 }
 
-                int needed = channels + (filters * kernel);
+                int needed = channels + (filters * volume);
                 if (buffer == null || buffer.Length < needed) buffer = new float[needed];
                 Span<float> column = buffer.AsSpan(0, channels);
-                Span<float> kernels = buffer.AsSpan(channels, filters * kernel);
+                Span<float> kernels = buffer.AsSpan(channels, filters * volume);
 
-                for (int iy = 0; iy < input.Height; iy++)
+                for (int iz = 0; iz < input.Depth; iz++)
                 {
-                    for (int ix = 0; ix < input.Width; ix++)
+                    for (int iy = 0; iy < input.Height; iy++)
                     {
-                        int position = (iy * input.Width) + ix;
-                        for (int c = 0; c < channels; c++) column[c] = values[(c * positions) + position];
-
-                        kernels.Clear();
-                        weights.MultiplyAdd(column, kernels);
-
-                        for (int ky = 0; ky < kernelHeight; ky++)
+                        for (int ix = 0; ix < input.Width; ix++)
                         {
-                            int oy = (iy * stride) - padding + ky;
-                            if (oy < 0 || oy >= output.Height) continue;
+                            int position = (((iz * input.Height) + iy) * input.Width) + ix;
+                            for (int c = 0; c < channels; c++) column[c] = values[(c * positions) + position];
 
-                            for (int kx = 0; kx < kernelWidth; kx++)
-                            {
-                                int ox = (ix * stride) - padding + kx;
-                                if (ox < 0 || ox >= output.Width) continue;
-
-                                int target = (oy * output.Width) + ox, source = (ky * kernelWidth) + kx;
-                                for (int f = 0; f < filters; f++) result[(f * outputPositions) + target] += kernels[(f * kernel) + source];
-                            }
+                            kernels.Clear();
+                            weights.MultiplyAdd(column, kernels);
+                            Scatter(kernels, result, iz, iy, ix);
                         }
                     }
                 }
 
                 Activate(activation, result);
                 return result;
+            }
+
+            /// <summary>
+            /// Adds the filters' kernels of input position (iz, iy, ix) to the output positions they reach
+            /// </summary>
+            private void Scatter(ReadOnlySpan<float> kernels, float[] result, int iz, int iy, int ix)
+            {
+                int filters = output.Channels, volume = kernel.Volume, outputPositions = output.Positions;
+                for (int kz = 0; kz < kernel.Depth; kz++)
+                {
+                    int oz = (iz * stride.Depth) - padding.Depth + kz;
+                    if (oz < 0 || oz >= output.Depth) continue;
+
+                    for (int ky = 0; ky < kernel.Height; ky++)
+                    {
+                        int oy = (iy * stride.Height) - padding.Height + ky;
+                        if (oy < 0 || oy >= output.Height) continue;
+
+                        for (int kx = 0; kx < kernel.Width; kx++)
+                        {
+                            int ox = (ix * stride.Width) - padding.Width + kx;
+                            if (ox < 0 || ox >= output.Width) continue;
+
+                            int target = (((oz * output.Height) + oy) * output.Width) + ox, source = (((kz * kernel.Height) + ky) * kernel.Width) + kx;
+                            for (int f = 0; f < filters; f++) result[(f * outputPositions) + target] += kernels[(f * volume) + source];
+                        }
+                    }
+                }
             }
         }
 
@@ -739,7 +881,7 @@ namespace ANN.Net.Compact
             public ScaleShift(BatchNormalizationLayer layer)
             {
                 int channels = layer.InputShape.Channels;
-                positions = layer.InputShape.Height * layer.InputShape.Width;
+                positions = layer.InputShape.Positions;
                 scale = new float[channels];
                 shift = new float[channels];
                 for (int c = 0; c < channels; c++)
@@ -814,10 +956,19 @@ namespace ANN.Net.Compact
 
             public void Write(BinaryWriter writer)
             {
+                if (layer.IsThreeDimensional)
+                {
+                    writer.Write((byte)13);
+                    WriteVolume(writer, layer.InputShape);
+                    writer.Write((int)layer.Type);
+                    foreach (Triple value in new[] { layer.Size, layer.Stride, layer.Padding }) WriteTriple(writer, value);
+                    return;
+                }
+
                 writer.Write((byte)9);
                 WriteShape(writer, layer.InputShape);
                 writer.Write((int)layer.Type);
-                foreach (Pair pair in new[] { layer.Size, layer.Stride, layer.Padding })
+                foreach (Pair pair in new[] { layer.Size.Plane, layer.Stride.Plane, layer.Padding.Plane })
                 {
                     writer.Write(pair.Height);
                     writer.Write(pair.Width);
@@ -843,10 +994,27 @@ namespace ANN.Net.Compact
                     padding = reader.ReadInt32();
                 }
 
-                CompactIO.Require(Enum.IsDefined(type) && size.Height > 0 && size.Width > 0 && stride.Height > 0 && stride.Width > 0
-                                  && padding.Height >= 0 && padding.Width >= 0 && padding.Height < size.Height && padding.Width < size.Width
-                                  && input.Height + (2 * padding.Height) >= size.Height && input.Width + (2 * padding.Width) >= size.Width, "Invalid pooling");
-                return new Pooling(new PoolingLayer(input, type, size, stride, padding));
+                return Create(input, type, Triple.Planar(1, size), Triple.Planar(1, stride), Triple.Planar(0, padding), false);
+            }
+
+            /// <summary>
+            /// Operation 13: 3-D pooling
+            /// </summary>
+            public static Pooling ReadVolumetric(BinaryReader reader)
+            {
+                Shape input = ReadVolume(reader);
+                var type = (PoolingType)reader.ReadInt32();
+                Triple size = ReadTriple(reader), stride = ReadTriple(reader), padding = ReadTriple(reader);
+                return Create(input, type, size, stride, padding, true);
+            }
+
+            private static Pooling Create(Shape input, PoolingType type, Triple size, Triple stride, Triple padding, bool threeDimensional)
+            {
+                CompactIO.Require(Enum.IsDefined(type) && size.All(x => x > 0) && stride.All(x => x > 0) && padding.All(x => x >= 0)
+                                  && padding.Depth < size.Depth && padding.Height < size.Height && padding.Width < size.Width
+                                  && input.Depth + (2 * padding.Depth) >= size.Depth && input.Height + (2 * padding.Height) >= size.Height
+                                  && input.Width + (2 * padding.Width) >= size.Width, "Invalid pooling");
+                return new Pooling(new PoolingLayer(input, type, size, stride, padding, threeDimensional));
             }
 
             public long ParameterCount => 0;
@@ -858,34 +1026,44 @@ namespace ANN.Net.Compact
             public float[] Run(float[] values, bool parallel)
             {
                 Shape input = layer.InputShape, output = layer.OutputShape;
+                Triple size = layer.Size, stride = layer.Stride, padding = layer.Padding;
                 var result = new float[output.Size];
 
                 for (int c = 0; c < output.Channels; c++)
                 {
-                    for (int oy = 0; oy < output.Height; oy++)
+                    for (int oz = 0; oz < output.Depth; oz++)
                     {
-                        for (int ox = 0; ox < output.Width; ox++)
+                        for (int oy = 0; oy < output.Height; oy++)
                         {
-                            float max = float.NegativeInfinity, sum = 0;
-                            int count = 0;
-                            for (int ky = 0; ky < layer.Size.Height; ky++)
+                            for (int ox = 0; ox < output.Width; ox++)
                             {
-                                int iy = (oy * layer.Stride.Height) - layer.Padding.Height + ky;
-                                if (iy < 0 || iy >= input.Height) continue;
-
-                                for (int kx = 0; kx < layer.Size.Width; kx++)
+                                float max = float.NegativeInfinity, sum = 0;
+                                int count = 0;
+                                for (int kz = 0; kz < size.Depth; kz++)
                                 {
-                                    int ix = (ox * layer.Stride.Width) - layer.Padding.Width + kx;
-                                    if (ix < 0 || ix >= input.Width) continue;
+                                    int iz = (oz * stride.Depth) - padding.Depth + kz;
+                                    if (iz < 0 || iz >= input.Depth) continue;
 
-                                    float value = values[input.Index(c, iy, ix)];
-                                    max = Math.Max(max, value);
-                                    sum += value;
-                                    count++;
+                                    for (int ky = 0; ky < size.Height; ky++)
+                                    {
+                                        int iy = (oy * stride.Height) - padding.Height + ky;
+                                        if (iy < 0 || iy >= input.Height) continue;
+
+                                        for (int kx = 0; kx < size.Width; kx++)
+                                        {
+                                            int ix = (ox * stride.Width) - padding.Width + kx;
+                                            if (ix < 0 || ix >= input.Width) continue;
+
+                                            float value = values[input.Index(c, iz, iy, ix)];
+                                            max = Math.Max(max, value);
+                                            sum += value;
+                                            count++;
+                                        }
+                                    }
                                 }
-                            }
 
-                            result[output.Index(c, oy, ox)] = layer.Type == PoolingType.Max ? max : sum / count;
+                                result[output.Index(c, oz, oy, ox)] = layer.Type == PoolingType.Max ? max : sum / count;
+                            }
                         }
                     }
                 }
@@ -906,6 +1084,15 @@ namespace ANN.Net.Compact
 
             public void Write(BinaryWriter writer)
             {
+                if (layer.IsThreeDimensional)
+                {
+                    writer.Write((byte)14);
+                    WriteVolume(writer, layer.InputShape);
+                    WriteTriple(writer, layer.Scale);
+                    writer.Write((int)layer.Mode);
+                    return;
+                }
+
                 writer.Write((byte)10);
                 WriteShape(writer, layer.InputShape);
                 writer.Write(layer.Scale.Height);
@@ -918,8 +1105,22 @@ namespace ANN.Net.Compact
                 Shape input = ReadShape(reader);
                 int height = reader.ReadInt32(), width = reader.ReadInt32();
                 var mode = (UpsamplingMode)reader.ReadInt32();
-                CompactIO.Require(height > 0 && width > 0 && height <= 1 << 12 && width <= 1 << 12 && Enum.IsDefined(mode), "Invalid upsampling");
+                CompactIO.Require(height > 0 && width > 0 && height <= 1 << 12 && width <= 1 << 12 && mode is UpsamplingMode.Nearest or UpsamplingMode.Bilinear,
+                                  "Invalid upsampling");
                 return new Upsampling(new UpsamplingLayer(input, new Pair(height, width), mode));
+            }
+
+            /// <summary>
+            /// Operation 14: 3-D upsampling
+            /// </summary>
+            public static Upsampling ReadVolumetric(BinaryReader reader)
+            {
+                Shape input = ReadVolume(reader);
+                Triple scale = ReadTriple(reader);
+                var mode = (UpsamplingMode)reader.ReadInt32();
+                CompactIO.Require(scale.All(x => x > 0 && x <= 1 << 12) && mode is UpsamplingMode.Nearest or UpsamplingMode.Trilinear
+                                  && (long)input.Size * scale.Volume <= int.MaxValue, "Invalid upsampling");
+                return new Upsampling(new UpsamplingLayer(input, scale, mode, true));
             }
 
             public long ParameterCount => 0;
@@ -943,11 +1144,23 @@ namespace ANN.Net.Compact
 
             public void Write(BinaryWriter writer)
             {
+                if (input.Depth != 1)
+                {
+                    writer.Write((byte)15);
+                    WriteVolume(writer, input);
+                    return;
+                }
+
                 writer.Write((byte)4);
                 WriteShape(writer, input);
             }
 
             public static GlobalAverage Read(BinaryReader reader) => new GlobalAverage(ReadShape(reader));
+
+            /// <summary>
+            /// Operation 15: the average over the positions of a volume
+            /// </summary>
+            public static GlobalAverage ReadVolumetric(BinaryReader reader) => new GlobalAverage(ReadVolume(reader));
 
             public long ParameterCount => 0;
 
@@ -957,7 +1170,7 @@ namespace ANN.Net.Compact
 
             public float[] Run(float[] values, bool parallel)
             {
-                int positions = input.Height * input.Width;
+                int positions = input.Positions;
                 var result = new float[input.Channels];
                 for (int c = 0; c < result.Length; c++)
                 {

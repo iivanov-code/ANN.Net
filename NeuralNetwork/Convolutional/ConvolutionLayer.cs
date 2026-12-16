@@ -9,11 +9,12 @@ using ANN.Net.Utils;
 namespace ANN.Net.Convolutional
 {
     /// <summary>
-    /// 2-D convolution with zero padding; every filter has one weight per input channel of its group and kernel
+    /// 2-D or 3-D convolution with zero padding; every filter has one weight per input channel of its group and kernel
     /// position, shared by all output positions, and one bias. The input channels and the filters are split into
     /// <see cref="Groups"/> equal groups, and every filter reads only the channels of its group: one group is an
-    /// ordinary convolution, as many groups as channels a depthwise one. Kernel position (ky, kx) reads the input
-    /// <see cref="Dilation"/> rows and columns apart
+    /// ordinary convolution, as many groups as channels a depthwise one. Kernel position (kd, ky, kx) reads the input
+    /// <see cref="Dilation"/> frames, rows and columns apart. A 2-D convolution is a 3-D one whose kernel is one frame
+    /// deep, over an image one frame deep
     /// </summary>
     [Serializable]
     internal sealed class ConvolutionLayer : IConvolutionalLayer
@@ -21,40 +22,62 @@ namespace ANN.Net.Convolutional
         private readonly Activation activation;
         private Quad[] lastInput;
 
+        /// <summary>
+        /// 2-D convolution of an image
+        /// </summary>
         public ConvolutionLayer(Shape inputShape, int filters, int kernelHeight, int kernelWidth, Pair stride, Pair padding,
                                 ActivationTypes activationType, OptimizerTypes optimizerType, WeightInitType initializationType,
                                 ICollection<LearningRateOptimizer> optimizers, bool useBias = true, Pair? dilation = null, int groups = 1)
+            : this(inputShape, filters, new Triple(1, kernelHeight, kernelWidth), Triple.Planar(1, stride), Triple.Planar(0, padding),
+                   Triple.Planar(1, dilation ?? 1), groups, false, activationType, optimizerType, initializationType, optimizers, useBias)
         {
-            Pair spacing = dilation ?? 1;
+        }
+
+        /// <param name="threeDimensional">Whether the layer is what <c>Convolution3DLayerSettings</c> builds; a 2-D
+        /// layer needs an input one frame deep and a kernel without depth</param>
+        public ConvolutionLayer(Shape inputShape, int filters, Triple kernel, Triple stride, Triple padding, Triple dilation, int groups, bool threeDimensional,
+                                ActivationTypes activationType, OptimizerTypes optimizerType, WeightInitType initializationType,
+                                ICollection<LearningRateOptimizer> optimizers, bool useBias = true)
+        {
             if (filters < 1) throw new ArgumentOutOfRangeException(nameof(filters), filters, "Must be at least 1");
-            if (kernelHeight < 1 || kernelWidth < 1) throw new ArgumentOutOfRangeException(nameof(kernelHeight), "The kernel must be at least 1 x 1");
-            if (stride.Height < 1 || stride.Width < 1) throw new ArgumentOutOfRangeException(nameof(stride), stride, "Must be at least 1");
-            if (spacing.Height < 1 || spacing.Width < 1) throw new ArgumentOutOfRangeException(nameof(dilation), spacing, "Must be at least 1");
+            if (!kernel.All(x => x >= 1))
+                throw new ArgumentOutOfRangeException(nameof(kernel), threeDimensional ? "The kernel must be at least 1 x 1 x 1" : "The kernel must be at least 1 x 1");
+            if (!stride.All(x => x >= 1)) throw new ArgumentOutOfRangeException(nameof(stride), Describe(stride, threeDimensional), "Must be at least 1");
+            if (!dilation.All(x => x >= 1)) throw new ArgumentOutOfRangeException(nameof(dilation), Describe(dilation, threeDimensional), "Must be at least 1");
             if (groups < 1 || inputShape.Channels % groups != 0 || filters % groups != 0)
                 throw new ArgumentOutOfRangeException(nameof(groups), groups, $"Must divide both the {inputShape.Channels} input channels and the {filters} filters");
+            if (!threeDimensional && (kernel.Depth != 1 || stride.Depth != 1 || padding.Depth != 0 || dilation.Depth != 1))
+                throw new ArgumentException("A 2-D convolution has no depth; use a 3-D convolution", nameof(kernel));
+            if (!threeDimensional && inputShape.Depth != 1)
+                throw new ArgumentException($"2-D layers need an input one frame deep, not the {inputShape} volume; use 3-D layers for volumes", nameof(inputShape));
 
-            // the rows and columns a kernel covers, with the gaps of its dilation
-            int extentHeight = (spacing.Height * (kernelHeight - 1)) + 1, extentWidth = (spacing.Width * (kernelWidth - 1)) + 1;
-            if (padding.Height < 0 || padding.Width < 0 || padding.Height >= extentHeight || padding.Width >= extentWidth)
-                throw new ArgumentOutOfRangeException(nameof(padding), padding, "Must be at least 0 and smaller than the kernel");
-            if (inputShape.Height + (2 * padding.Height) < extentHeight || inputShape.Width + (2 * padding.Width) < extentWidth)
-                throw new ArgumentException($"A {kernelHeight}x{kernelWidth} kernel with dilation {spacing} does not fit the {inputShape} input");
-
-            int outputHeight = ((inputShape.Height + (2 * padding.Height) - extentHeight) / stride.Height) + 1;
-            int outputWidth = ((inputShape.Width + (2 * padding.Width) - extentWidth) / stride.Width) + 1;
+            // the frames, rows and columns a kernel covers, with the gaps of its dilation
+            var extent = new Triple((dilation.Depth * (kernel.Depth - 1)) + 1, (dilation.Height * (kernel.Height - 1)) + 1, (dilation.Width * (kernel.Width - 1)) + 1);
+            if (padding.Depth < 0 || padding.Height < 0 || padding.Width < 0 || padding.Depth >= extent.Depth || padding.Height >= extent.Height || padding.Width >= extent.Width)
+                throw new ArgumentOutOfRangeException(nameof(padding), Describe(padding, threeDimensional), "Must be at least 0 and smaller than the kernel");
+            if (inputShape.Depth + (2 * padding.Depth) < extent.Depth || inputShape.Height + (2 * padding.Height) < extent.Height
+                || inputShape.Width + (2 * padding.Width) < extent.Width)
+            {
+                throw new ArgumentException(threeDimensional
+                    ? $"A {kernel.Depth}x{kernel.Height}x{kernel.Width} kernel with dilation {dilation} does not fit the {inputShape} input"
+                    : $"A {kernel.Height}x{kernel.Width} kernel with dilation {dilation.Plane} does not fit the {inputShape} input");
+            }
 
             InputShape = inputShape;
-            OutputShape = new Shape(filters, outputHeight, outputWidth);
-            KernelHeight = kernelHeight;
-            KernelWidth = kernelWidth;
+            OutputShape = new Shape(filters,
+                                    ((inputShape.Depth + (2 * padding.Depth) - extent.Depth) / stride.Depth) + 1,
+                                    ((inputShape.Height + (2 * padding.Height) - extent.Height) / stride.Height) + 1,
+                                    ((inputShape.Width + (2 * padding.Width) - extent.Width) / stride.Width) + 1);
+            Kernel = kernel;
             Stride = stride;
             Padding = padding;
-            Dilation = spacing;
+            Dilation = dilation;
             Groups = groups;
+            IsThreeDimensional = threeDimensional;
             activation = new Activation(activationType);
 
-            int fanIn = ChannelsPerGroup * kernelHeight * kernelWidth;
-            int fanOut = filters / groups * kernelHeight * kernelWidth;
+            int fanIn = ChannelsPerGroup * kernel.Volume;
+            int fanOut = filters / groups * kernel.Volume;
             Weights = new Parameters(filters * fanIn, optimizerType, optimizers, () => TransformerUtils.InitialWeight(initializationType, fanIn, fanOut),
                                      quantizationChannels: filters, quantizationStride: fanIn);
             Biases = useBias ? new Parameters(filters, optimizerType, optimizers, () => 0) : null;
@@ -64,16 +87,18 @@ namespace ANN.Net.Convolutional
         {
             InputShape = master.InputShape;
             OutputShape = master.OutputShape;
-            KernelHeight = master.KernelHeight;
-            KernelWidth = master.KernelWidth;
+            Kernel = master.Kernel;
             Stride = master.Stride;
             Padding = master.Padding;
             Dilation = master.Dilation;
             Groups = master.Groups;
+            IsThreeDimensional = master.IsThreeDimensional;
             activation = new Activation(master.ActivationType);
             Weights = new Parameters(master.Weights, context);
             Biases = master.Biases == null ? null : new Parameters(master.Biases, context);
         }
+
+        private static string Describe(Triple value, bool threeDimensional) => threeDimensional ? value.ToString() : value.Plane.ToString();
 
         public IConvolutionalLayer Replicate(ReplicaContext context) => new ConvolutionLayer(this, context);
 
@@ -81,17 +106,29 @@ namespace ANN.Net.Convolutional
 
         public Shape OutputShape { get; }
 
-        public int KernelHeight { get; }
+        /// <summary>
+        /// Frames, rows and columns of the kernel; one frame for a 2-D convolution
+        /// </summary>
+        public Triple Kernel { get; }
 
-        public int KernelWidth { get; }
+        public int KernelDepth => Kernel.Depth;
 
-        public Pair Stride { get; }
+        public int KernelHeight => Kernel.Height;
 
-        public Pair Padding { get; }
+        public int KernelWidth => Kernel.Width;
 
-        public Pair Dilation { get; }
+        public Triple Stride { get; }
+
+        public Triple Padding { get; }
+
+        public Triple Dilation { get; }
 
         public int Groups { get; }
+
+        /// <summary>
+        /// Whether the layer is what <c>Convolution3DLayerSettings</c> builds
+        /// </summary>
+        public bool IsThreeDimensional { get; }
 
         /// <summary>
         /// Input channels every filter reads
@@ -102,12 +139,12 @@ namespace ANN.Net.Convolutional
         /// Whether the layer is what <c>Convolution1DLayerSettings</c> builds: a kernel one row high that only moves
         /// along the columns of a one-row input
         /// </summary>
-        public bool IsOneDimensional => !(Stride.IsSquare && Padding.IsSquare && Dilation.IsSquare);
+        public bool IsOneDimensional => !IsThreeDimensional && !(Stride.IsSquare && Padding.IsSquare && Dilation.IsSquare);
 
         public ActivationTypes ActivationType => activation.Type;
 
         /// <summary>
-        /// Weights in filter, channel of its group, kernel row, kernel column order (as in ONNX)
+        /// Weights in filter, channel of its group, kernel frame, kernel row, kernel column order (as in ONNX)
         /// </summary>
         public Parameters Weights { get; }
 
@@ -116,22 +153,22 @@ namespace ANN.Net.Convolutional
         /// </summary>
         public Parameters Biases { get; }
 
-        private int WeightIndex(int filter, int channel, int row, int column)
+        private int WeightIndex(int filter, int channel, int frame, int row, int column)
         {
-            return (((((filter * ChannelsPerGroup) + channel) * KernelHeight) + row) * KernelWidth) + column;
+            return (((((((filter * ChannelsPerGroup) + channel) * Kernel.Depth) + frame) * Kernel.Height) + row) * Kernel.Width) + column;
         }
 
         /// <summary>
-        /// Every output starts with its bias and adds input · weight for the kernel positions in channel, kernel row,
-        /// kernel column order; positions in the zero padding add nothing and are skipped. The loops run weight by
-        /// weight, so a row of outputs takes one weight and, with stride 1, a contiguous row of inputs
+        /// Every output starts with its bias and adds input · weight for the kernel positions in channel, kernel frame,
+        /// kernel row, kernel column order; positions in the zero padding add nothing and are skipped. The loops run
+        /// weight by weight, so a row of outputs takes one weight and, with stride 1, a contiguous row of inputs
         /// </summary>
         public Quad[] Propagate(Quad[] input)
         {
             lastInput = input;
             Shape output = OutputShape;
             var sums = new Quad[output.Size];
-            int positions = output.Height * output.Width;
+            int positions = output.Positions;
             Quad[] weights = Weights.Values;
 
             int filtersPerGroup = output.Channels / Groups, channels = ChannelsPerGroup;
@@ -142,28 +179,38 @@ namespace ANN.Net.Convolutional
                 int firstChannel = f / filtersPerGroup * channels;
                 for (int c = 0; c < channels; c++)
                 {
-                    for (int ky = 0; ky < KernelHeight; ky++)
+                    for (int kd = 0; kd < Kernel.Depth; kd++)
                     {
-                        int rowOffset = ky * Dilation.Height;
-                        (int firstRow, int lastRow) = VectorMath.ConvolutionRange(rowOffset, Stride.Height, Padding.Height, InputShape.Height, output.Height);
-                        for (int kx = 0; kx < KernelWidth; kx++)
+                        int frameOffset = kd * Dilation.Depth;
+                        (int firstFrame, int lastFrame) = VectorMath.ConvolutionRange(frameOffset, Stride.Depth, Padding.Depth, InputShape.Depth, output.Depth);
+                        for (int ky = 0; ky < Kernel.Height; ky++)
                         {
-                            int columnOffset = kx * Dilation.Width;
-                            (int first, int last) = VectorMath.ConvolutionRange(columnOffset, Stride.Width, Padding.Width, InputShape.Width, output.Width);
-                            if (first > last) continue;
-
-                            Quad weight = weights[WeightIndex(f, c, ky, kx)];
-                            for (int oy = firstRow; oy <= lastRow; oy++)
+                            int rowOffset = ky * Dilation.Height;
+                            (int firstRow, int lastRow) = VectorMath.ConvolutionRange(rowOffset, Stride.Height, Padding.Height, InputShape.Height, output.Height);
+                            for (int kx = 0; kx < Kernel.Width; kx++)
                             {
-                                int iy = (oy * Stride.Height) - Padding.Height + rowOffset;
-                                int target = output.Index(f, oy, first), source = InputShape.Index(firstChannel + c, iy, (first * Stride.Width) - Padding.Width + columnOffset);
-                                if (Stride.Width == 1)
-                                {
-                                    VectorMath.Axpy(weight, input.AsSpan(source, last - first + 1), sums.AsSpan(target, last - first + 1));
-                                    continue;
-                                }
+                                int columnOffset = kx * Dilation.Width;
+                                (int first, int last) = VectorMath.ConvolutionRange(columnOffset, Stride.Width, Padding.Width, InputShape.Width, output.Width);
+                                if (first > last) continue;
 
-                                for (int ox = first; ox <= last; ox++, source += Stride.Width) sums[target++] += input[source] * weight;
+                                Quad weight = weights[WeightIndex(f, c, kd, ky, kx)];
+                                for (int od = firstFrame; od <= lastFrame; od++)
+                                {
+                                    int id = (od * Stride.Depth) - Padding.Depth + frameOffset;
+                                    for (int oy = firstRow; oy <= lastRow; oy++)
+                                    {
+                                        int iy = (oy * Stride.Height) - Padding.Height + rowOffset;
+                                        int target = output.Index(f, od, oy, first);
+                                        int source = InputShape.Index(firstChannel + c, id, iy, (first * Stride.Width) - Padding.Width + columnOffset);
+                                        if (Stride.Width == 1)
+                                        {
+                                            VectorMath.Axpy(weight, input.AsSpan(source, last - first + 1), sums.AsSpan(target, last - first + 1));
+                                            continue;
+                                        }
+
+                                        for (int ox = first; ox <= last; ox++, source += Stride.Width) sums[target++] += input[source] * weight;
+                                    }
+                                }
                             }
                         }
                     }
@@ -179,7 +226,7 @@ namespace ANN.Net.Convolutional
 
             Quad[] gradient = activation.Backpropagate(outputGradient);
             Shape output = OutputShape;
-            int positions = output.Height * output.Width;
+            int positions = output.Positions;
             Quad[] weights = Weights.Values;
             var inputGradient = new Quad[InputShape.Size];
             Quad[] weightGradients = WeightGradients();
@@ -190,45 +237,56 @@ namespace ANN.Net.Convolutional
                 int firstChannel = f / filtersPerGroup * channels;
                 for (int c = 0; c < channels; c++)
                 {
-                    for (int ky = 0; ky < KernelHeight; ky++)
+                    for (int kd = 0; kd < Kernel.Depth; kd++)
                     {
-                        int rowOffset = ky * Dilation.Height;
-                        (int firstRow, int lastRow) = VectorMath.ConvolutionRange(rowOffset, Stride.Height, Padding.Height, InputShape.Height, output.Height);
-                        for (int kx = 0; kx < KernelWidth; kx++)
+                        int frameOffset = kd * Dilation.Depth;
+                        (int firstFrame, int lastFrame) = VectorMath.ConvolutionRange(frameOffset, Stride.Depth, Padding.Depth, InputShape.Depth, output.Depth);
+                        for (int ky = 0; ky < Kernel.Height; ky++)
                         {
-                            int weightIndex = WeightIndex(f, c, ky, kx);
-                            int columnOffset = kx * Dilation.Width;
-                            (int first, int last) = VectorMath.ConvolutionRange(columnOffset, Stride.Width, Padding.Width, InputShape.Width, output.Width);
-                            if (first > last)
+                            int rowOffset = ky * Dilation.Height;
+                            (int firstRow, int lastRow) = VectorMath.ConvolutionRange(rowOffset, Stride.Height, Padding.Height, InputShape.Height, output.Height);
+                            for (int kx = 0; kx < Kernel.Width; kx++)
                             {
-                                // a kernel column that only ever covers padding
-                                weightGradients[weightIndex] = 0;
-                                continue;
-                            }
-
-                            // the weight gradient adds its products in output order, as when every output is visited in turn
-                            Quad weight = weights[weightIndex];
-                            Quad weightGradient = 0;
-                            for (int oy = firstRow; oy <= lastRow; oy++)
-                            {
-                                int iy = (oy * Stride.Height) - Padding.Height + rowOffset;
-                                int at = output.Index(f, oy, first), source = InputShape.Index(firstChannel + c, iy, (first * Stride.Width) - Padding.Width + columnOffset);
-                                if (Stride.Width == 1)
+                                int weightIndex = WeightIndex(f, c, kd, ky, kx);
+                                int columnOffset = kx * Dilation.Width;
+                                (int first, int last) = VectorMath.ConvolutionRange(columnOffset, Stride.Width, Padding.Width, InputShape.Width, output.Width);
+                                if (first > last)
                                 {
-                                    int count = last - first + 1;
-                                    for (int i = 0; i < count; i++) weightGradient += gradient[at + i] * lastInput[source + i];
-                                    VectorMath.Axpy(weight, gradient.AsSpan(at, count), inputGradient.AsSpan(source, count));
+                                    // a kernel column that only ever covers padding
+                                    weightGradients[weightIndex] = 0;
                                     continue;
                                 }
 
-                                for (int ox = first; ox <= last; ox++, at++, source += Stride.Width)
+                                // the weight gradient adds its products in output order, as when every output is visited in turn;
+                                // a kernel frame or row that only covers padding keeps 0
+                                Quad weight = weights[weightIndex];
+                                Quad weightGradient = 0;
+                                for (int od = firstFrame; od <= lastFrame; od++)
                                 {
-                                    weightGradient += gradient[at] * lastInput[source];
-                                    inputGradient[source] += gradient[at] * weight;
-                                }
-                            }
+                                    int id = (od * Stride.Depth) - Padding.Depth + frameOffset;
+                                    for (int oy = firstRow; oy <= lastRow; oy++)
+                                    {
+                                        int iy = (oy * Stride.Height) - Padding.Height + rowOffset;
+                                        int at = output.Index(f, od, oy, first);
+                                        int source = InputShape.Index(firstChannel + c, id, iy, (first * Stride.Width) - Padding.Width + columnOffset);
+                                        if (Stride.Width == 1)
+                                        {
+                                            int count = last - first + 1;
+                                            for (int i = 0; i < count; i++) weightGradient += gradient[at + i] * lastInput[source + i];
+                                            VectorMath.Axpy(weight, gradient.AsSpan(at, count), inputGradient.AsSpan(source, count));
+                                            continue;
+                                        }
 
-                            weightGradients[weightIndex] = weightGradient;
+                                        for (int ox = first; ox <= last; ox++, at++, source += Stride.Width)
+                                        {
+                                            weightGradient += gradient[at] * lastInput[source];
+                                            inputGradient[source] += gradient[at] * weight;
+                                        }
+                                    }
+                                }
+
+                                weightGradients[weightIndex] = weightGradient;
+                            }
                         }
                     }
                 }

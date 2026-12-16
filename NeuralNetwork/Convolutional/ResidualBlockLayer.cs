@@ -24,6 +24,8 @@ namespace ANN.Net.Convolutional
                                   OptimizerTypes optimizerType, WeightInitType initializationType, ICollection<LearningRateOptimizer> optimizers)
         {
             if (filters < 1) throw new ArgumentOutOfRangeException(nameof(filters), filters, "Must be at least 1");
+            if (inputShape.Depth != 1)
+                throw new ArgumentException($"Residual blocks are 2-D and need an input one frame deep, not the {inputShape} volume; 3-D residual blocks are not supported", nameof(inputShape));
 
             var first = new ConvolutionLayer(inputShape, filters, 3, 3, stride, 1, ActivationTypes.Identity, optimizerType, initializationType, optimizers, useBias: false);
             var firstNormalization = new BatchNormalizationLayer(first.OutputShape, activationType, Momentum, Epsilon, mode, optimizerType, optimizers);
