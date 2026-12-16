@@ -89,8 +89,13 @@ namespace ANN.Net.Tests.Transformers
         public void DecoderBlock_InputAndMemoryGradientsMatchFiniteDifferences(FeedForwardType feedForward)
         {
             var random = new Random(5);
-            var block = new TransformerDecoderBlock(DIMENSION, 2, 8, ActivationTypes.HyperbolicTangens, feedForward, OptimizerTypes.Normal,
+            TransformerDecoderBlock block;
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(5))
+            {
+                block = new TransformerDecoderBlock(DIMENSION, 2, 8, ActivationTypes.HyperbolicTangens, feedForward, OptimizerTypes.Normal,
                                                     WeightInitType.Xavier, new List<LearningRateOptimizer>(), 3, 2, 0, 0, null);
+            }
+
             Quad[][] inputs = GradientChecker.RandomSequence(random, 4, DIMENSION);
             Quad[][] memory = GradientChecker.RandomSequence(random, 3, DIMENSION);
             Quad[][] upstream = GradientChecker.RandomSequence(random, 4, DIMENSION);
