@@ -274,6 +274,26 @@ namespace ANN.Net.Tests.Networks
             AssertInputGradients(network, network.Optimizers, 16, 3, softMax, 3);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Hook_VolumeNetworkReceivesTheGradientOfTheDistillationLoss(bool softMax)
+        {
+            // a 3-D convolutional student: two frames of 3 x 4, kernels that reach across frames
+            IConvolutionalNetwork network = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+            {
+                InputChannels = 2, InputDepth = 2, InputHeight = 3, InputWidth = 4, Seed = 8, OptimizerType = OptimizerTypes.Normal, OutputDimension = 3,
+                OutputApplySoftMax = softMax,
+                Layers =
+                {
+                    new Convolution3DLayerSettings { Filters = 3, KernelDepth = 2, KernelHeight = 2, KernelWidth = 3, PaddingWidth = 1, ActivationType = ActivationTypes.HyperbolicTangens },
+                    new DenseLayerSettings { NeuronsCount = 5, ActivationType = ActivationTypes.HyperbolicTangens }
+                }
+            });
+
+            AssertInputGradients(network, network.Optimizers, 48, 3, softMax, 4);
+        }
+
         [Fact]
         public void Hook_GraphNetworkReceivesTheGradientOfTheDistillationLoss()
         {
