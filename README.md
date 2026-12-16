@@ -961,7 +961,7 @@ the state drifts apart.
 
 `ModelSerializer` saves the networks that work on sequences so that they load ready to train on, where a compact copy
 only computes outputs: transformers (also mixture-of-experts and encoder-decoder transformers), recurrent networks,
-word2vec embeddings, BPE tokenizers, and language models with their tokenizer, network and embeddings in one file:
+word2vec embeddings, tokenizers, and language models with their tokenizer, network and embeddings in one file:
 
 ```csharp
 ModelSerializer.Save(languageModel, "model.annm", new SaveOptions { OptimizerState = true });
@@ -980,7 +980,8 @@ so with `OptimizerState` a loaded model trains on bit for bit as the saved one w
 negative samples and dropped values it draws; the tests check this for every kind of model. Two things start afresh:
 the dropout masks of the copies `TrainBatch` trains on, so batch training with dropout continues with other (equally
 random) masks, and the expert usage counts of a mixture-of-experts transformer. Transformers with
-`FeedForwardType.NeuronGraph` cannot be saved this way, and a language model needs the BPE tokenizer of the library.
+`FeedForwardType.NeuronGraph` cannot be saved this way, and a language model needs one of the tokenizers of the library
+(BPE, or a subword tokenizer: trained or loaded from a pretrained file).
 
 The JSON is read and written by code generated at compile time (System.Text.Json source generation), without
 reflection, so saving and loading also work in trimmed and native ahead-of-time compiled applications
@@ -2095,6 +2096,92 @@ for (int t = 0; t < tokens.Length; t++)
     sequence[t][tokens[t]] = 1;
 }
 ```
+
+## Subword tokenizers
+
+Besides the byte-level BPE tokenizer, the library has the subword tokenizers of the common pretrained models. They
+implement `IVocabularyTokenizer`, which extends `ITokenizer` with the token strings, encoding with the special tokens
+of the model (`[CLS] ... [SEP]`, `<s> ...`) and decoding without them:
+
+- **WordPiece** (BERT): trained by merging the pair with the best likelihood score count(ab) / (count(a) × count(b)),
+  with `##` in front of the pieces that continue a word. A word is split greedily, longest piece first; a word that
+  cannot be split, or that is longer than `MaximumCharactersPerWord`, becomes `[UNK]` as a whole. The text goes
+  through BERT's normalization (control characters removed, optional lower case and accent stripping, Chinese
+  characters as words of their own) and is split on white space and punctuation.
+- **Unigram** (SentencePiece's default, T5, ALBERT, XLNet): trained by expectation maximization over a seed of
+  frequent substrings, pruned to the requested size while every single character is kept. Encoding finds the most
+  probable segmentation (Viterbi); with `Sampling` set it draws a segmentation instead (subword regularization:
+  `Alpha` smooths the distribution, `NBestSize` > 0 draws among the n best only, `Seed` makes the draws repeatable).
+- **SentencePiece-style BPE** (Llama, Mistral): BPE over characters with `▁` marking the word starts.
+
+The unigram and BPE tokenizers mark word starts with `▁` (U+2581) and can fall back to the bytes of characters they
+have never seen (`ByteFallback`: tokens `<0x00>` to `<0xFF>`, which take 256 ids of the vocabulary), instead of the
+unknown token.
+
+```csharp
+IVocabularyTokenizer wordPiece = NetworkFactory.BuildWordPieceTokenizer(new WordPieceTokenizerSettings
+{
+    VocabularySize = 30000,              // special tokens + characters + learned pieces
+    LowerCase = true,                    // StripAccents defaults to LowerCase
+    SpecialTokens = new List<string> { "[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]" }  // the defaults
+});
+wordPiece.Train(lines);
+
+IVocabularyTokenizer unigram = NetworkFactory.BuildUnigramTokenizer(new UnigramTokenizerSettings
+{
+    VocabularySize = 8000,
+    ByteFallback = true,
+    Sampling = new SubwordSamplingSettings { Alpha = 0.1, Seed = 42 }   // null: always the best segmentation
+});
+unigram.Train(lines);
+
+IVocabularyTokenizer bpe = NetworkFactory.BuildSentencePieceBpeTokenizer(new SentencePieceBpeTokenizerSettings { VocabularySize = 8000 });
+bpe.Train(lines);
+
+IReadOnlyList<string> pieces = wordPiece.Tokenize("Unaffable!");   // for example ["un", "##aff", "##able", "!"]
+int[] ids = wordPiece.Encode("Unaffable!", addSpecialTokens: true);  // [CLS] ... [SEP]
+string text = wordPiece.Decode(ids, skipSpecialTokens: true);       // "unaffable!"
+int? id = wordPiece.TokenToId("##able");
+```
+
+Unlike the BPE tokenizer, these tokenizers find their special tokens in the text, as the reference libraries do:
+`"a [MASK] b"` encodes `[MASK]` as its id, never split. Decoding gives back the normalized text: WordPiece loses the
+case, the accents, repeated spaces and the spaces before punctuation; the others drop one space at the start of the text
+(and turn characters they have never seen into the unknown token unless they fall back to bytes).
+
+### Pretrained vocabularies
+
+`TokenizerLoader` reads the files other libraries save, and encodes to the same ids as they do:
+
+```csharp
+IVocabularyTokenizer bert = TokenizerLoader.FromHuggingFace("tokenizer.json");
+IVocabularyTokenizer t5 = TokenizerLoader.FromSentencePiece("spiece.model");
+IVocabularyTokenizer vocab = TokenizerLoader.FromWordPieceVocabulary("vocab.txt", new WordPieceTokenizerSettings { LowerCase = false });
+IVocabularyTokenizer gpt2 = TokenizerLoader.FromBpeVocabulary("vocab.json", "merges.txt");
+
+TokenizerLoader.SaveHuggingFace(unigram, "tokenizer.json");          // also for the tokenizers trained here
+```
+
+| File | What is read |
+|------|--------------|
+| `tokenizer.json` (Hugging Face) | models WordPiece, WordLevel, Unigram, BPE (byte-level with `Ġ`, or SentencePiece-style with `▁` and byte fallback; merges as `"a b"` or `["a", "b"]`); added and special tokens; normalizers BertNormalizer, Lowercase, NFC, NFD, NFKC, NFKD, StripAccents, Nmt, Replace, Prepend, Strip, Precompiled, ByteLevel, Sequence; pre-tokenizers BertPreTokenizer, Whitespace, WhitespaceSplit, Metaspace, ByteLevel, Split, Punctuation, Digits, CharDelimiterSplit, FixedLength, Sequence; post-processors TemplateProcessing, BertProcessing, RobertaProcessing, ByteLevel, Sequence; decoders WordPiece, Metaspace, ByteLevel, BPEDecoder, ByteFallback, Fuse, Strip, Replace, Sequence |
+| SentencePiece `.model` | unigram and BPE models with their normalization (the precompiled character map, extra white space removal, dummy prefix), user-defined, control, unused and byte pieces |
+| `vocab.txt` | a WordPiece vocabulary, one token per line, with BERT's normalization |
+| `vocab.json` + `merges.txt` | a GPT-2 style byte-level BPE vocabulary; tokens written `<\|...\|>` are special |
+
+Anything else is refused with a `NotSupportedException` that names it, rather than loaded into a tokenizer that would
+give other ids: for example the UnicodeScripts pre-tokenizer, the CTC decoder, BPE dropout, SentencePiece word and
+character models, models that put the white space after words, and custom denormalization rules. Truncation and
+padding settings are ignored. The tokenizers in the reference files were checked against the Python libraries
+(`tokenizers` 0.23.3, `sentencepiece` 0.2.3) on text with accents, Chinese and Japanese, emoji, combining marks,
+control characters and special tokens; the fixtures and the script that made them are in
+`ANN.Net.Tests/Tokenizers/Fixtures`. The differences left are those of the platforms: regular expressions of a
+`Split` step run on .NET's engine (a `.` or a character class sees the two halves of a character outside the basic
+plane, where Oniguruma sees one character), and character classes follow the Unicode version of .NET.
+
+Every subword tokenizer, trained or loaded, saves with `ModelSerializer.Save(tokenizer, stream)` and
+`ModelSerializer.LoadTokenizer`, alone or inside a language model; a unigram tokenizer that samples resumes its random
+draws where it stopped. A tokenizer loaded from a pretrained file cannot be trained again.
 
 ## Word2Vec embeddings
 
