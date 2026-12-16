@@ -13,7 +13,7 @@ namespace ANN.Net
     /// Training loop for networks that learn from targets: epochs over shuffled samples, sample by sample or in
     /// mini-batches, the loss of validation data after every epoch, early stopping and the best network
     /// </summary>
-    public static class NetworkTrainer
+    public static partial class NetworkTrainer
     {
         /// <summary>
         /// Trains <paramref name="network"/> on the samples. Validation runs outside training mode (no dropout, the

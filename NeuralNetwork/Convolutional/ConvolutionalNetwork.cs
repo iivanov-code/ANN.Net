@@ -18,7 +18,7 @@ namespace ANN.Net.Convolutional
     /// gradient is known
     /// </summary>
     [Serializable]
-    internal sealed class ConvolutionalNetwork : ANNetwork, IConvolutionalNetwork
+    internal sealed partial class ConvolutionalNetwork : ANNetwork, IConvolutionalNetwork
     {
         private const double LOG_EPSILON = 1e-7;
 
@@ -240,6 +240,7 @@ namespace ANN.Net.Convolutional
                 current = layer.Propagate(current);
             }
 
+            logits = current;
             if (OutputApplySoftMax)
             {
                 current = (Quad[])current.Clone();

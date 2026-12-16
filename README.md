@@ -278,6 +278,75 @@ NetworkTrainer.FitGraphs(graphNetwork, graphs, targets, options, validationGraph
 Targets have one vector per position (or node; null where there is none), and `Accuracy` counts the positions whose
 largest output is the target's. Without validation data, `ValidationSplit` keeps the last samples apart.
 
+## Knowledge distillation
+
+Knowledge distillation (Hinton et al. 2015) trains a small **student** network to imitate a larger **teacher**. The
+teacher's soft outputs say not only which class is right but how alike the others are, so the student learns more from
+them than from hard labels, and it can learn from unlabelled data the teacher has labelled.
+
+For a student with an exponential soft-max, with temperature T ≥ 1 and weight α ∈ [0, 1], the loss of a sample is
+
+```
+loss = α · T² · KL(softmax(z_t / T) ‖ softmax(z_s / T)) + (1 − α) · CE(y, softmax(z_s))
+∂loss/∂z_s = α · T · (softmax(z_s / T) − softmax(z_t / T)) + (1 − α) · (softmax(z_s) − y)
+```
+
+where z_t and z_s are the logits of teacher and student and y the label. A sample without a label is distilled with
+α = 1. The gradient is put at the student's logits through the network's own backward pass, where its own loss would
+put (output − target), so α = 0 trains as `Fit` with the cross entropy: bit for bit for convolutional, transformer and
+recurrent networks, up to rounding for neuron and matrix networks (whose own cross entropy goes through the derivative
+with respect to the probabilities).
+
+```csharp
+// a large teacher, trained on the labelled data
+IMatrixNetwork teacher = NetworkFactory.BuildMatrixFFN(teacherSettings, new RecurrentLayerSettings { NeuronsCount = 128, /* ... */ });
+NetworkTrainer.Fit(teacher, inputs, labels, new TrainingOptions { Epochs = 50 });
+
+// a small student with the exponential soft-max
+studentSettings.OutputApplySoftMax = true;
+studentSettings.SoftMaxType = SoftMaxType.Exponential;
+IMatrixNetwork student = NetworkFactory.BuildMatrixFFN(studentSettings, new RecurrentLayerSettings { NeuronsCount = 16, /* ... */ });
+
+// the labelled inputs plus unlabelled transfer inputs (null labels)
+TrainingResult<IMatrixNetwork> result = NetworkTrainer.Distill(student, teacher, inputs.Concat(transfer).ToList(),
+                                                               labels.Concat(new Quad[transfer.Count][]).ToList(), new DistillationOptions
+{
+    Temperature = 4,               // T, at least 1 (the default 4)
+    Alpha = 0.9f,                  // weight of the teacher (the default 0.9); 1 − α is that of the labels
+    Training = new TrainingOptions { Epochs = 30, BatchSize = 32, ValidationInputs = validInputs, ValidationTargets = validLabels }
+});
+
+// any teacher: an ONNX model, a compact network or a function of the inputs
+OnnxModel onnxTeacher = OnnxImporter.Load("teacher.onnx");
+NetworkTrainer.Distill(student, onnxTeacher, transfer, null, new DistillationOptions { Alpha = 1 });
+NetworkTrainer.Distill(student, x => MyTeacherLogits(x), transfer, null, new DistillationOptions { TeacherOutputs = TeacherOutputType.Logits });
+
+// sequence networks: one distribution per position
+NetworkTrainer.DistillSequences(smallTransformer, largeTransformer, sequences, null, options, validationSequences, validationTargets);
+```
+
+- **Teachers** are any function of the inputs (`Func<Quad[], Quad[]>`, `Func<Quad[][], Quad[][]>` for sequences),
+  an `INetwork` or `ISequenceNetwork` (propagated outside training mode, one input after the other), or an
+  `ICompactNetwork` / `ICompactSequenceNetwork` (an `OnnxModel` is one; propagated on several threads). The teacher is
+  asked once per training input, before the first epoch, and its outputs are kept for every epoch.
+- **Teacher outputs** are probabilities by default (`TeacherOutputs = TeacherOutputType.Probabilities`); their logits are
+  taken as ln p, clamped at p = 1e-12, which gives the same tempered distribution p^(1/T) / Σ p^(1/T). Probabilities must
+  be non-negative and add up to 1; `TeacherOutputType.Logits` takes logits.
+- **Students**: `Distill` takes neuron, matrix and convolutional networks, and graph and KAN networks (which have no
+  exponential soft-max, so only without one); `DistillSequences` takes transformers and recurrent networks. A neuron or
+  matrix student with a soft-max must use `SoftMaxType.Exponential`; the division by the sum is refused.
+- **Without a soft-max** the student is distilled by regression: α · ½‖o_s − o_t‖² + (1 − α) · ½‖o_s − y‖² of the outputs
+  (the temperature is not used). A student that normalizes its outputs with `ShouldNormalize` is refused.
+- **Training** is that of `Fit` and `FitSequences`: epochs, shuffling, batches on several threads (matrix,
+  convolutional, transformer and recurrent students), gradient clipping, schedules, early stopping and the best network.
+  The training loss is the mean distillation loss; the training accuracy that of the labelled samples (null without
+  any). Validation needs labels and measures the hard loss outside training mode: the cross entropy of the student's
+  distribution (half the squared error without a soft-max), with the accuracy.
+- **Refused**: a temperature below 1, α outside [0, 1], teacher outputs of another size than the student's (or another
+  number of positions than the sequence), non-finite teacher outputs, a teacher that is the student, labels of another
+  size, a validation split without labels, and batches for neuron, graph and KAN students. Distilling hidden layers
+  (hints) and encoder-decoder or graph neural network students are not supported.
+
 ## Data preparation
 
 The `ANN.Net.Data` namespace prepares tabular data:
