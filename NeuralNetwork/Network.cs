@@ -15,7 +15,7 @@ using ANN.Net.Utils;
 namespace ANN.Net
 {
     [Serializable]
-    internal sealed class Network : ANNetwork, INetwork, IVectorNetwork, IPartialInputNetwork
+    internal sealed partial class Network : ANNetwork, INetwork, IVectorNetwork, IPartialInputNetwork
     {
         /// <summary>
         /// Inputs that were silent in the last propagation; null when every input had a value
@@ -235,6 +235,15 @@ namespace ANN.Net
                 : SoftMaxType == SoftMaxType.Exponential
                     ? GradientUtils.ThroughSoftMax(outputGradients, Values)
                     : GradientUtils.ThroughDivideBySum(outputGradients, OutputNeurons.Select(x => x.Value).ToArray());
+            return BackpropagateSums(gradients);
+        }
+
+        /// <summary>
+        /// Back through every layer from the gradient of the values of the output neurons, the weighted sums before the
+        /// soft-max of a soft-max network
+        /// </summary>
+        private Quad[] BackpropagateSums(Quad[] gradients)
+        {
             for (int i = 0; i < gradients.Length; i++)
             {
                 this.Errors[i] = gradients[i];

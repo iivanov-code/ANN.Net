@@ -21,7 +21,7 @@ namespace ANN.Net.Matrix
     /// weights, so both networks give bit-identical results
     /// </summary>
     [Serializable]
-    internal sealed class MatrixNetwork : ANNetwork, IMatrixNetwork
+    internal sealed partial class MatrixNetwork : ANNetwork, IMatrixNetwork
     {
         /// <summary>
         /// Inputs that were silent in the last propagation; null when every input had a value

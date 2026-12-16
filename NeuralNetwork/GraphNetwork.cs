@@ -21,7 +21,7 @@ namespace ANN.Net
     /// every neuron lies on a path from an input to an output; the builder prunes everything else
     /// </summary>
     [Serializable]
-    internal class GraphNetwork : ANNetwork, IGraphNetwork, IPartialInputNetwork
+    internal partial class GraphNetwork : ANNetwork, IGraphNetwork, IPartialInputNetwork
     {
         private readonly Network network;
         private readonly Dictionary<uint, ActiveSynapse> synapses;

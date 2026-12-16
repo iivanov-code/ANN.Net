@@ -19,7 +19,7 @@ namespace ANN.Net.Recurrent
     /// network every level has a forward and a backward layer, and h(t) is their two hidden vectors of step t, one
     /// after the other
     /// </summary>
-    internal sealed class RecurrentNetwork : IRecurrentNetwork, IIncrementalDecoder
+    internal sealed partial class RecurrentNetwork : IRecurrentNetwork, IIncrementalDecoder
     {
         private const double LogEpsilon = 1e-7;
 
@@ -285,6 +285,16 @@ namespace ANN.Net.Recurrent
 
         private Quad[] Output(ReadOnlySpan<float> hidden)
         {
+            Quad[] output = Logits(hidden);
+            if (settings.OutputApplySoftMax) TransformerUtils.SoftMax(output);
+            return output;
+        }
+
+        /// <summary>
+        /// The output of one step before the soft-max: W h + b
+        /// </summary>
+        private Quad[] Logits(ReadOnlySpan<float> hidden)
+        {
             int outputs = settings.OutputDimension;
             var sums = new float[outputs];
             outputBiases.Weights.CopyTo(sums);
@@ -292,7 +302,6 @@ namespace ANN.Net.Recurrent
 
             var output = new Quad[outputs];
             for (int i = 0; i < outputs; i++) output[i] = sums[i];
-            if (settings.OutputApplySoftMax) TransformerUtils.SoftMax(output);
             return output;
         }
 

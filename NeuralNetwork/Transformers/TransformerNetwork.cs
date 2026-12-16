@@ -13,7 +13,7 @@ namespace ANN.Net.Transformers
     /// a stack of <see cref="TransformerEncoderBlock"/>s, a final normalization and an output projection
     /// </summary>
     [Serializable]
-    internal sealed class TransformerNetwork : IMaskedSequenceNetwork, ITrainingMode, IIncrementalDecoder
+    internal sealed partial class TransformerNetwork : IMaskedSequenceNetwork, ITrainingMode, IIncrementalDecoder
     {
         private const double LOG_EPSILON = 1e-7;
 
@@ -271,6 +271,7 @@ namespace ANN.Net.Transformers
         private Quad[][] Output(Quad[][] hidden)
         {
             Quad[][] outputs = this.outputProjection.Propagate(this.outputNormalization.Propagate(hidden));
+            if (this.keepLogits) this.logits = outputs.Select(x => (Quad[])x.Clone()).ToArray();
             if (this.settings.OutputApplySoftMax)
             {
                 for (int t = 0; t < outputs.Length; t++)
