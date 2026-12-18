@@ -24,5 +24,15 @@
         /// before the step. 0 for no clipping
         /// </summary>
         public float MaxGradientNorm { get; set; }
+
+        /// <summary>
+        /// Gradient accumulation: the gradients of the batch are added to those collected since the last update, and the
+        /// weights do not change. The next <c>TrainBatch</c> without it updates every weight once with the mean gradient
+        /// of all samples since the last update (clipped by <see cref="MaxGradientNorm"/> as a whole), as one batch of all
+        /// of them would, apart from the order in which the gradients are added. The accumulated gradients live in the
+        /// training replicas only: they are not saved with the network, and training sample by sample in between does
+        /// not apply them. <c>NetworkTrainer</c> sets it from <c>TrainingOptions.GradientAccumulationSteps</c>
+        /// </summary>
+        public bool AccumulateGradients { get; set; }
     }
 }

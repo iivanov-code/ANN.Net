@@ -269,12 +269,12 @@ namespace ANN.Net
                     {
                         (double value, gradients, right[k], labelled[k]) = lossOf(batch[k], logits);
                         return (Quad)value;
-                    }, options.BatchOptions);
+                    }, BatchOptionsAt(options, start, order.Count, out bool update));
 
                     loss += (float)mean * (double)batch.Count;
                     correct += right.Sum();
                     counted += labelled.Sum();
-                    updated();
+                    if (update) updated();
                 }
             }
 
@@ -294,7 +294,7 @@ namespace ANN.Net
             return (loss, gradients, label != null && IsCorrect(outputs, label) ? 1 : 0, label == null ? 0 : 1);
         }
 
-        private static bool Batched(TrainingOptions options) => options.BatchSize > 1 || options.BatchOptions?.MaxGradientNorm > 0;
+        private static bool Batched(TrainingOptions options) => TrainsInBatches(options);
 
         private static void CheckDistillation(DistillationOptions options)
         {

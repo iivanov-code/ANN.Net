@@ -26,6 +26,16 @@ namespace ANN.Net.Abstractions.Settings
         public BatchOptions BatchOptions { get; set; }
 
         /// <summary>
+        /// Gradient accumulation: the gradients of this many consecutive batches of <see cref="BatchSize"/> are added up
+        /// and the weights are updated once with their mean, as with one batch this many times larger, in the memory of one
+        /// batch. Gradient clipping applies to the accumulated mean, and the learning rate schedule advances once per
+        /// update. The last group of an epoch may hold fewer batches; it is applied at the end of the epoch with the mean
+        /// of the samples it has, as a smaller batch would be, so no gradient carries over into the next epoch. More than 1
+        /// trains through <c>TrainBatch</c> also with a batch size of 1. 1 (the default) updates after every batch
+        /// </summary>
+        public int GradientAccumulationSteps { get; set; } = 1;
+
+        /// <summary>
         /// Visits the training samples in a new random order every epoch
         /// </summary>
         public bool Shuffle { get; set; } = true;
