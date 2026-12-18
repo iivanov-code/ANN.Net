@@ -278,6 +278,82 @@ NetworkTrainer.FitGraphs(graphNetwork, graphs, targets, options, validationGraph
 Targets have one vector per position (or node; null where there is none), and `Accuracy` counts the positions whose
 largest output is the target's. Without validation data, `ValidationSplit` keeps the last samples apart.
 
+## Metrics
+
+`Metrics` (namespace `ANN.Net.Evaluation`) measures predictions beyond loss and accuracy. Classification takes rows of
+class scores (soft-max probabilities or other scores; one score per row is the probability of class 1 of a binary
+problem) with integer labels or one-hot target rows; regression takes prediction and target rows.
+
+```csharp
+ClassificationReport report = Metrics.Classification(scores, labels);          // or (scores, oneHotTargets)
+int[][] confusion = report.ConfusionMatrix.ToArray();                          // rows: target class, columns: predicted
+Console.WriteLine($"{(float)report.MacroF1} {(float)report.WeightedF1} {(float)report.RocAuc} {(float)report.LogLoss}");
+Quad top5 = report.TopKAccuracy(5);
+IReadOnlyList<Quad> f1PerClass = report.F1;
+
+// binary networks with one sigmoid output: a score of at least the threshold predicts class 1
+ClassificationReport binary = Metrics.Classification(probabilities, labels, threshold: 0.3f);
+Quad precision = binary.Precision[1], auc = binary.RocAuc, ap = binary.AveragePrecision;
+
+RegressionReport regression = Metrics.Regression(predictions, targets);
+Console.WriteLine($"{(float)regression.MeanAbsoluteError} {(float)regression.RootMeanSquaredError} {(float)regression.R2}");
+IReadOnlyList<Quad> r2PerOutput = regression.R2PerOutput;
+```
+
+The helpers propagate a network over a data set outside training mode (no dropout, the running averages of batch
+normalization) and report on its outputs. Sequence, encoder-decoder and graph networks count every position or node
+that has a target (null targets are skipped):
+
+```csharp
+ClassificationReport dense = Metrics.Classify(matrixOrConvolutionalNetwork, inputs, targets);
+RegressionReport fitted = Metrics.Regress(network, inputs, targets);
+Metrics.ClassifySequences(transformerOrRecurrent, sequences, targets);
+Metrics.ClassifyEncoderDecoder(encoderDecoder, sources, decoderInputs, targets);
+Metrics.ClassifyGraphs(graphNetwork, graphs, targets);
+// and RegressSequences, RegressEncoderDecoder, RegressGraphs
+```
+
+| Metric | Definition |
+|---|---|
+| `Accuracy`, `TopKAccuracy` | fraction of samples whose class is the predicted one, or among the k highest scores (ties: the lower class first) |
+| `Precision`, `Recall`, `F1` (per class) | TP / (TP + FP), TP / (TP + FN), 2 TP / (2 TP + FP + FN) |
+| `Macro…` / `Micro…` / `Weighted…` | unweighted mean over the classes that occur in targets or predictions / pooled counts (equal to the accuracy) / mean weighted by support |
+| `RocAuc` | area under the ROC curve, ties counting half; class 1 for two classes, else the macro average one-vs-rest |
+| `AveragePrecision` | Σ (Rₙ − Rₙ₋₁) Pₙ over the distinct thresholds (scikit-learn's definition); class 1, or the macro average |
+| `LogLoss` | mean −ln p(target class), p clipped to [1e-7, 1 − 1e-7] |
+| `MeanAbsoluteError`, `MeanSquaredError`, `RootMeanSquaredError`, `R2` | per output, then the unweighted mean over the outputs (RMSE is the mean of the outputs' RMSEs) |
+| `MeanAbsolutePercentageError` | mean of \|error\| / \|target\| as a fraction, skipping zero targets |
+
+Degenerate cases are deterministic: a precision, recall or F1 with a zero denominator is 0; the ROC-AUC of a class
+without positives or negatives and the average precision of a class without positives are NaN, and the macro averages
+skip them (NaN when nothing is left); the R² of constant targets is 1 when they are predicted exactly and 0 otherwise;
+the MAPE of an output with only zero targets is NaN and is left out of the mean.
+
+### Metrics in the training loop
+
+`TrainingOptions.Metrics` names metrics to measure on the validation data after every epoch; they are recorded in
+`EpochResult.ValidationMetrics`. `MonitorMetric` makes early stopping and the best network watch a metric instead of the
+loss, in its own direction (higher is better except for the log loss and the errors, see `Metrics.HigherIsBetter`).
+`MinDelta` and `Patience` apply to it as to the loss, an epoch whose value is NaN does not improve, and it needs
+validation data. `TrainingResult.BestMetric` is the best value and `BestLoss` the validation loss of that epoch. Without
+these options the loop behaves exactly as before.
+
+```csharp
+TrainingResult<IMatrixNetwork> result = NetworkTrainer.Fit(network, inputs, targets, new TrainingOptions
+{
+    Epochs = 100, BatchSize = 16, ValidationSplit = 0.2f, Patience = 10,
+    Metrics = new[] { Metric.MacroF1, Metric.RocAuc, Metric.LogLoss },
+    MonitorMetric = Metric.RocAuc,   // keep the network with the highest validation ROC-AUC
+    MetricThreshold = 0.5f,          // class 1 from this score, for a single output
+    TopK = 5                         // the k of Metric.TopKAccuracy
+});
+
+foreach (EpochResult epoch in result.History) Console.WriteLine($"{epoch.Epoch}: AUC {(float)epoch.ValidationMetrics[Metric.RocAuc]}");
+Console.WriteLine($"best epoch {result.BestEpoch}: AUC {(float)result.BestMetric}");
+```
+
+The same options work with `FitSequences`, `FitEncoderDecoder`, `FitGraphs` and distillation.
+
 ## Knowledge distillation
 
 Knowledge distillation (Hinton et al. 2015) trains a small **student** network to imitate a larger **teacher**. The

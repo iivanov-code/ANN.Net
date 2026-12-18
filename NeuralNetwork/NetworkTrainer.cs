@@ -5,6 +5,7 @@ using System.Linq;
 using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Models;
 using ANN.Net.Abstractions.Settings;
+using ANN.Net.Evaluation;
 using ANN.Net.Serialization;
 
 namespace ANN.Net
@@ -31,10 +32,11 @@ namespace ANN.Net
             (List<int> training, IReadOnlyList<Quad[]> validationInputs, IReadOnlyList<Quad[]> validationTargets) = Split(inputs, targets, options);
 
             Func<IReadOnlyList<Quad[]>, IReadOnlyList<Quad[]>, BatchOptions, Quad> trainBatch = BatchTrainer(network, options);
+            MetricCollector collector = MetricCollector.For(options);
             return Run(network, training, options, Optimizers(network),
                        (order, updated) => Epoch(network, inputs, targets, order, options, trainBatch, updated),
-                       validationInputs == null ? null : () => Evaluate(network, validationInputs, validationTargets, options.Accuracy),
-                       () => Snapshot(network), Restore<TNetwork>);
+                       validationInputs == null ? null : () => Evaluate(network, validationInputs, validationTargets, options.Accuracy, collector),
+                       () => Snapshot(network), Restore<TNetwork>, collector);
         }
 
         /// <summary>
@@ -51,6 +53,7 @@ namespace ANN.Net
             if (network == null) throw new ArgumentNullException(nameof(network));
             CheckSamples(sequences, targets, validationSequences, validationTargets, ref options);
             var (training, validation) = SplitIndexes(sequences.Count, options, validationSequences != null);
+            MetricCollector collector = MetricCollector.For(options);
 
             Quad TrainOne(int i)
             {
@@ -62,14 +65,14 @@ namespace ANN.Net
                                                                            options.BatchOptions);
 
             (Quad, Quad?) Validate() => validationSequences != null
-                ? EvaluateSequences(network, validationSequences, validationTargets, network.Propagate, network.OutputApplySoftMax, options.Accuracy)
+                ? EvaluateSequences(network, validationSequences, validationTargets, network.Propagate, network.OutputApplySoftMax, options.Accuracy, collector)
                 : EvaluateSequences(network, validation.Select(i => sequences[i]).ToArray(), validation.Select(i => targets[i]).ToArray(), network.Propagate,
-                                    network.OutputApplySoftMax, options.Accuracy);
+                                    network.OutputApplySoftMax, options.Accuracy, collector);
 
             return Run(network, training, options, network.Optimizers,
                        (order, updated) => SequenceEpoch(network, order, options, TrainOne, TrainMany, i => network.Propagate(sequences[i]), i => targets[i], updated),
                        validationSequences == null && validation.Count == 0 ? null : Validate,
-                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadSequence));
+                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadSequence), collector);
         }
 
         /// <summary>
@@ -89,6 +92,7 @@ namespace ANN.Net
             if (validation != null && (validation.Value.DecoderInputs == null || validation.Value.DecoderInputs.Count != validation.Value.Sources.Count))
                 throw new ArgumentException("Every validation source needs decoder inputs", nameof(validation));
             var (training, split) = SplitIndexes(sources.Count, options, validation != null);
+            MetricCollector collector = MetricCollector.For(options);
 
             Quad TrainMany(IReadOnlyList<int> batch) => network.TrainBatch(batch.Select(i => sources[i]).ToArray(), batch.Select(i => decoderInputs[i]).ToArray(),
                                                                            batch.Select(i => targets[i]).ToArray(), options.BatchOptions);
@@ -99,17 +103,17 @@ namespace ANN.Net
                 {
                     var (validationSources, validationInputs, validationTargets) = validation.Value;
                     return EvaluateSequences(network, Enumerable.Range(0, validationSources.Count).ToArray(), validationTargets,
-                                             i => network.Propagate(validationSources[i], validationInputs[i]), network.OutputApplySoftMax, options.Accuracy);
+                                             i => network.Propagate(validationSources[i], validationInputs[i]), network.OutputApplySoftMax, options.Accuracy, collector);
                 }
 
                 return EvaluateSequences(network, split, split.Select(i => targets[i]).ToArray(), i => network.Propagate(sources[i], decoderInputs[i]),
-                                         network.OutputApplySoftMax, options.Accuracy);
+                                         network.OutputApplySoftMax, options.Accuracy, collector);
             }
 
             return Run(network, training, options, network.Optimizers,
                        (order, updated) => SequenceEpoch(network, order, options, null, TrainMany, i => network.Propagate(sources[i], decoderInputs[i]), i => targets[i], updated),
                        validation == null && split.Count == 0 ? null : Validate,
-                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadEncoderDecoder));
+                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadEncoderDecoder), collector);
         }
 
         /// <summary>
@@ -124,19 +128,20 @@ namespace ANN.Net
             if (network == null) throw new ArgumentNullException(nameof(network));
             CheckSamples(graphs, targets, validationGraphs, validationTargets, ref options);
             var (training, split) = SplitIndexes(graphs.Count, options, validationGraphs != null);
+            MetricCollector collector = MetricCollector.For(options);
 
             Quad TrainMany(IReadOnlyList<int> batch) => network.TrainBatch(batch.Select(i => graphs[i]).ToArray(), batch.Select(i => targets[i]).ToArray(),
                                                                            options.BatchOptions);
 
             (Quad, Quad?) Validate() => validationGraphs != null
-                ? EvaluateSequences(network, validationGraphs, validationTargets, network.Propagate, network.OutputApplySoftMax, options.Accuracy)
+                ? EvaluateSequences(network, validationGraphs, validationTargets, network.Propagate, network.OutputApplySoftMax, options.Accuracy, collector)
                 : EvaluateSequences(network, split.Select(i => graphs[i]).ToArray(), split.Select(i => targets[i]).ToArray(), network.Propagate,
-                                    network.OutputApplySoftMax, options.Accuracy);
+                                    network.OutputApplySoftMax, options.Accuracy, collector);
 
             return Run(network, training, options, network.Optimizers,
                        (order, updated) => SequenceEpoch(network, order, options, null, TrainMany, i => network.Propagate(graphs[i]), i => targets[i], updated),
                        validationGraphs == null && split.Count == 0 ? null : Validate,
-                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadGraphNeuralNetwork));
+                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadGraphNeuralNetwork), collector);
         }
 
         /// <summary>
@@ -145,9 +150,10 @@ namespace ANN.Net
         /// </summary>
         private static TrainingResult<TNetwork> Run<TNetwork>(TNetwork network, List<int> training, TrainingOptions options, IEnumerable<Abstractions.Optimizers.LearningRateOptimizer> optimizers,
                                                               Func<List<int>, Action, (Quad Loss, Quad? Accuracy)> epochOf, Func<(Quad Loss, Quad? Accuracy)> validate,
-                                                              Func<byte[]> snapshotOf, Func<byte[], TNetwork> restore)
+                                                              Func<byte[]> snapshotOf, Func<byte[], TNetwork> restore, MetricCollector collector = null)
         {
             if (training.Count == 0) throw new ArgumentException("The validation split leaves no training samples", nameof(options));
+            CheckMonitor(options, validate != null && collector != null);
 
             var random = options.Seed.HasValue ? new Random(options.Seed.Value) : new Random();
             var scheduler = options.Schedule == null
@@ -155,7 +161,7 @@ namespace ANN.Net
                 : new Optimizers.LearningRateScheduler(optimizers ?? throw new NotSupportedException($"A {network.GetType().Name} has no optimizers to schedule"), options.Schedule);
             Action updated = scheduler == null ? () => { } : scheduler.Advance;
             var history = new List<EpochResult>();
-            Quad? best = null;
+            Quad? best = null, bestLoss = null;
             int bestEpoch = 0, sinceBest = 0;
             byte[] snapshot = null;
             bool stoppedEarly = false, diverged = false, cancelled = false, canSnapshot = options.KeepBestNetwork;
@@ -168,19 +174,24 @@ namespace ANN.Net
 
                     (Quad trainingLoss, Quad? trainingAccuracy) = epochOf(training, updated);
                     Quad? validationLoss = null, validationAccuracy = null;
+                    IReadOnlyDictionary<Abstractions.Enums.Metric, Quad> validationMetrics = null;
                     if (validate != null)
                     {
+                        collector?.Clear();
                         (Quad loss, Quad? accuracy) = validate();
                         validationLoss = loss;
                         validationAccuracy = accuracy;
+                        validationMetrics = collector?.Compute();
                     }
 
                     Quad monitored = validationLoss ?? trainingLoss;
                     diverged = !float.IsFinite((float)trainingLoss) || !float.IsFinite((float)monitored);
-                    bool improved = !diverged && (best == null || (float)monitored < (float)best.Value - options.MinDelta);
+                    Quad watched = options.MonitorMetric.HasValue ? validationMetrics[options.MonitorMetric.Value] : monitored;
+                    bool improved = !diverged && IsImprovement(watched, best, options);
                     if (improved)
                     {
-                        best = monitored;
+                        best = watched;
+                        bestLoss = monitored;
                         bestEpoch = epoch;
                         sinceBest = 0;
                         if (canSnapshot)
@@ -209,6 +220,7 @@ namespace ANN.Net
                         ValidationLoss = validationLoss,
                         TrainingAccuracy = trainingAccuracy,
                         ValidationAccuracy = validationAccuracy,
+                        ValidationMetrics = validationMetrics,
                         Improved = improved,
                         LearningRateFactor = scheduler?.Factor
                     };
@@ -238,7 +250,8 @@ namespace ANN.Net
             {
                 History = history,
                 BestEpoch = bestEpoch,
-                BestLoss = best,
+                BestLoss = bestLoss,
+                BestMetric = options.MonitorMetric.HasValue ? best : null,
                 BestNetwork = snapshot == null ? default : restore(snapshot),
                 StoppedEarly = stoppedEarly,
                 Diverged = diverged,
@@ -250,7 +263,10 @@ namespace ANN.Net
         /// Mean loss of the samples, propagated outside training mode without training; with the accuracy when
         /// <paramref name="accuracy"/> is set
         /// </summary>
-        public static (Quad Loss, Quad? Accuracy) Evaluate(INetwork network, IReadOnlyList<Quad[]> inputs, IReadOnlyList<Quad[]> targets, bool accuracy = false)
+        public static (Quad Loss, Quad? Accuracy) Evaluate(INetwork network, IReadOnlyList<Quad[]> inputs, IReadOnlyList<Quad[]> targets, bool accuracy = false) =>
+            Evaluate(network, inputs, targets, accuracy, null);
+
+        private static (Quad Loss, Quad? Accuracy) Evaluate(INetwork network, IReadOnlyList<Quad[]> inputs, IReadOnlyList<Quad[]> targets, bool accuracy, MetricCollector collector)
         {
             ArgumentNullException.ThrowIfNull(network);
             ArgumentNullException.ThrowIfNull(inputs);
@@ -269,6 +285,7 @@ namespace ANN.Net
                 {
                     Quad[] outputs = network.Propagate(inputs[i]);
                     if (accuracy && IsCorrect(outputs, targets[i])) correct++;
+                    collector?.Add(outputs, targets[i]);
                     loss += (float)network.Loss(targets[i]);
                 }
 
@@ -513,7 +530,8 @@ namespace ANN.Net
         /// otherwise) outside training mode, with the accuracy of the positions with targets
         /// </summary>
         private static (Quad Loss, Quad? Accuracy) EvaluateSequences<TSample>(object network, IReadOnlyList<TSample> samples, IReadOnlyList<Quad[][]> targets,
-                                                                             Func<TSample, Quad[][]> propagate, bool softMax, bool accuracy)
+                                                                             Func<TSample, Quad[][]> propagate, bool softMax, bool accuracy,
+                                                                             MetricCollector collector = null)
         {
             ITrainingMode modal = network as ITrainingMode;
             bool training = modal?.Training ?? false;
@@ -529,6 +547,7 @@ namespace ANN.Net
                     for (int t = 0; t < outputs.Length; t++)
                     {
                         if (targets[s][t] == null) continue;
+                        collector?.Add(outputs[t], targets[s][t]);
                         for (int i = 0; i < outputs[t].Length; i++)
                         {
                             float predicted = outputs[t][i], target = targets[s][t][i];

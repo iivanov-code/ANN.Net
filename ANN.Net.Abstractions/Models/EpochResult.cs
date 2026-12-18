@@ -1,4 +1,7 @@
-﻿namespace ANN.Net.Abstractions.Models
+﻿using System.Collections.Generic;
+using ANN.Net.Abstractions.Enums;
+
+namespace ANN.Net.Abstractions.Models
 {
     /// <summary>
     /// Losses after one epoch of <c>NetworkTrainer.Fit</c>
@@ -31,12 +34,18 @@
         public Quad? ValidationAccuracy { get; init; }
 
         /// <summary>
+        /// Value of every metric of <c>TrainingOptions.Metrics</c> and <c>TrainingOptions.MonitorMetric</c> on the
+        /// validation data after the epoch; null when none is measured or there is no validation data
+        /// </summary>
+        public IReadOnlyDictionary<Metric, Quad> ValidationMetrics { get; init; }
+
+        /// <summary>
         /// The loss early stopping watches: the validation loss, or the training loss without validation data
         /// </summary>
         public Quad MonitoredLoss => ValidationLoss ?? TrainingLoss;
 
         /// <summary>
-        /// Whether this epoch has the lowest monitored loss so far
+        /// Whether this epoch has the lowest monitored loss so far, or the best value of <c>TrainingOptions.MonitorMetric</c>
         /// </summary>
         public bool Improved { get; init; }
 

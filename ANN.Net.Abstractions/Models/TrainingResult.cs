@@ -11,14 +11,20 @@ namespace ANN.Net.Abstractions.Models
         public IReadOnlyList<EpochResult> History { get; init; }
 
         /// <summary>
-        /// Epoch with the lowest monitored loss, or 0 when no epoch ran
+        /// Epoch with the lowest monitored loss (or the best value of <c>TrainingOptions.MonitorMetric</c>), or 0 when no
+        /// epoch improved
         /// </summary>
         public int BestEpoch { get; init; }
 
         /// <summary>
-        /// Lowest monitored loss
+        /// Lowest monitored loss; with <c>TrainingOptions.MonitorMetric</c>, the monitored loss of <see cref="BestEpoch"/>
         /// </summary>
         public Quad? BestLoss { get; init; }
+
+        /// <summary>
+        /// Best value of <c>TrainingOptions.MonitorMetric</c>, when it is set and an epoch improved
+        /// </summary>
+        public Quad? BestMetric { get; init; }
 
         /// <summary>
         /// Copy of the network after <see cref="BestEpoch"/>, when it is kept; its optimizers start afresh, as after

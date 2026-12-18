@@ -150,13 +150,14 @@ namespace ANN.Net
 
             (double Loss, Quad[] Gradients, int Correct, int Counted) LossOf(int i, Quad[] logits) => OutputLoss(logits, teacherTargets[i], labels[i], softMax, options);
 
+            Evaluation.MetricCollector collector = Evaluation.MetricCollector.For(training);
             return Run(student, order, training, Optimizers(student),
                        (epochOrder, updated) => DistillEpoch(hook, inputs, epochOrder, training, LossOf, updated),
                        validationInputs == null
                            ? null
                            : () => EvaluateSequences(student, validationInputs, validationTargets.Select(x => new[] { x }).ToArray(), x => new[] { student.Propagate(x) },
-                                                     softMax, training.Accuracy),
-                       () => Snapshot(student), Restore<TStudent>);
+                                                     softMax, training.Accuracy, collector),
+                       () => Snapshot(student), Restore<TStudent>, collector);
         }
 
         private static TrainingResult<TStudent> DistillSequenceSamples<TStudent>(TStudent student, IReadOnlyList<Quad[][]> sequences, IReadOnlyList<Quad[][]> targets,
@@ -225,14 +226,16 @@ namespace ANN.Net
                 return (loss, gradients, correct, counted);
             }
 
+            Evaluation.MetricCollector collector = Evaluation.MetricCollector.For(training);
             (Quad, Quad?) Validate() => validationSequences != null
-                ? EvaluateSequences(student, validationSequences, validationTargets, student.Propagate, softMax, training.Accuracy)
-                : EvaluateSequences(student, split.Select(i => sequences[i]).ToArray(), split.Select(i => labels[i]).ToArray(), student.Propagate, softMax, training.Accuracy);
+                ? EvaluateSequences(student, validationSequences, validationTargets, student.Propagate, softMax, training.Accuracy, collector)
+                : EvaluateSequences(student, split.Select(i => sequences[i]).ToArray(), split.Select(i => labels[i]).ToArray(), student.Propagate, softMax, training.Accuracy,
+                                    collector);
 
             return Run(student, order, training, student.Optimizers,
                        (epochOrder, updated) => DistillEpoch(hook, sequences, epochOrder, training, LossOf, updated),
                        validationSequences == null && split.Count == 0 ? null : Validate,
-                       () => SaveModel(s => ModelSerializer.Save(student, s)), bytes => (TStudent)LoadModel(bytes, ModelSerializer.LoadSequence));
+                       () => SaveModel(s => ModelSerializer.Save(student, s)), bytes => (TStudent)LoadModel(bytes, ModelSerializer.LoadSequence), collector);
         }
 
         /// <summary>

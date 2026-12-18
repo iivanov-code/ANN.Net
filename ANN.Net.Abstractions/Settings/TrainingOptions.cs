@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using ANN.Net.Abstractions.Enums;
 using ANN.Net.Abstractions.Models;
 
 namespace ANN.Net.Abstractions.Settings
@@ -70,6 +71,30 @@ namespace ANN.Net.Abstractions.Settings
         /// output both must be on the same side of 0.5
         /// </summary>
         public bool Accuracy { get; set; }
+
+        /// <summary>
+        /// Metrics measured on the validation data after every epoch and recorded in <c>EpochResult.ValidationMetrics</c>
+        /// (see <c>ClassificationReport</c> and <c>RegressionReport</c>). Null (the default) measures none
+        /// </summary>
+        public IReadOnlyList<Metric> Metrics { get; set; }
+
+        /// <summary>
+        /// The validation metric early stopping and the best network watch instead of the monitored loss, in its own
+        /// direction (higher is better except for the log loss and the errors); it is measured even when
+        /// <see cref="Metrics"/> does not name it. Needs validation data. An epoch whose value is NaN does not improve.
+        /// Null (the default) watches the loss
+        /// </summary>
+        public Metric? MonitorMetric { get; set; }
+
+        /// <summary>
+        /// Least score of class 1 that predicts it, for networks with a single output, in the classification metrics
+        /// </summary>
+        public float MetricThreshold { get; set; } = 0.5f;
+
+        /// <summary>
+        /// The k of <see cref="Metric.TopKAccuracy"/>
+        /// </summary>
+        public int TopK { get; set; } = 5;
 
         /// <summary>
         /// How the learning rate of every optimizer changes, advanced once per weight update (per sample, or per batch).
