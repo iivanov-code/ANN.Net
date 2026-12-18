@@ -577,6 +577,181 @@ the ranking losses order 95% of pairs right, the triplet and pair losses separat
 values γ^(3 - s) of a corridor, a policy picks the paying action of each situation with probability above 0.9, and
 the Gaussian negative log likelihood learns both the mean and the variance of noisy targets.
 
+Replay buffers, deep Q-learning, actor-critic, PPO, GRPO and GSPO are described under
+[Reinforcement learning](#reinforcement-learning).
+
+## Reinforcement learning
+
+`ANN.Net.Reinforcement` trains agents with value-based and policy-gradient methods on top of the vector networks and
+language models of the library: environments and rollouts, replay buffers and deep Q-learning, actor-critic, PPO, and
+GRPO and GSPO for language models. Everything takes a seed, so the same run gives the same agent.
+
+### Environments and rollouts
+
+An environment is `IEnvironment<TAction>`: `Reset()` returns the first observation and `Step(action)` an
+`EnvironmentStep` with the next observation, the reward and two flags. `Terminated` means the episode reached an end
+state, worth nothing afterwards; `Truncated` means it was cut off (for example by `TimeLimit<TAction>`) and could have
+gone on, so returns and advantages bootstrap with the value of the last observation. Actions are `int` for a choice
+among a fixed set and `Quad[]` for continuous actions.
+
+```csharp
+sealed class Corridor : IEnvironment<int>
+{
+    int cell;
+    public Quad[] Reset() { cell = 0; return OneHot(cell); }
+    public EnvironmentStep Step(int action)
+    {
+        cell = action == 1 ? cell + 1 : Math.Max(0, cell - 1);
+        return new EnvironmentStep(OneHot(cell), cell == 4 ? 1 : 0, terminated: cell == 4);
+    }
+}
+
+var environment = new TimeLimit<int>(new Corridor(), maxSteps: 20);           // truncates long episodes
+var policy = new CategoricalPolicy(actorNetwork, PolicyOutputs.Logits);       // or a soft-max network: PolicyOutputs.Probabilities
+var collector = new RolloutCollector<int>(environment, policy, critic, seed: 1);
+Rollout<int> rollout = collector.Collect(256);                                 // continues the episode across calls
+AdvantageEstimate gae = rollout.Advantages(critic, discount: 0.99f, lambda: 0.95f);
+```
+
+`Returns.Discounted` and `Returns.GeneralizedAdvantages` compute discounted returns and GAE(λ) over steps of several
+episodes from rewards, values, next values and the two flags: a terminated step counts nothing after it, a truncated
+step and the last step of the rollout bootstrap with V(s'). The policies are `VectorPolicy<TAction>`s:
+`CategoricalPolicy` (one output per action, probabilities or logits) and `GaussianPolicy` (the outputs are the means
+of a normal distribution per action dimension, with a learned log standard deviation that does not depend on the
+state). They give log-probabilities, entropies and their gradients with respect to the network outputs.
+
+### Replay buffers and deep Q-learning
+
+`ReplayBuffer<T>` is a ring buffer of a fixed capacity with seeded uniform sampling. `PrioritizedReplayBuffer<T>`
+draws item i with probability p_i^α / Σ p^α from a sum tree (`SumTree`), with p = |δ| + ε from the last TD error and
+the largest priority so far for new items; it returns importance-sampling weights (N P(i))^-β, divided by the largest
+of the batch, with β growing linearly to 1 over `betaSteps` batches. `NStepTransitions` turns steps into n-step
+`Transition`s (reward r_t + γ r_t+1 + … + γ^(n-1) r_t+n-1, `Steps` = n, the state n steps later), flushing the waiting
+steps at the end of an episode; `QValueLoss` and `DeepQLearning` discount their targets by γ^n.
+
+`DeepQLearning` trains a Q-network on transitions with an optional target network that follows it by hard copies
+every `TargetUpdateInterval` steps or by Polyak averaging with `TargetUpdateRate` τ (`NetworkParameters.Copy` and
+`Blend` do this for matrix, convolutional, transformer, recurrent and graph neural networks). Options: Double DQN, the
+Huber loss (`HuberDelta`, 0 for the squared error), importance weights, and `BatchOptions` for threads and gradient
+clipping. Every step returns the loss and the TD errors, which `Train(buffer, batchSize)` writes back as priorities.
+
+```csharp
+var dqn = new DeepQLearning(qNetwork, targetNetwork, new DeepQLearningOptions
+{
+    Discount = 0.9f, DoubleQ = true, HuberDelta = 1, TargetUpdateRate = 0.05f
+});
+var buffer = new PrioritizedReplayBuffer<Transition>(capacity: 10_000, alpha: 0.6f, beta: 0.4f, betaSteps: 10_000, seed: 1);
+var nStep = new NStepTransitions(steps: 3, discount: 0.9f);
+var epsilon = new ExplorationSchedule(start: 1, end: 0.05f, decay: 5_000);    // or DecayType.Exponential with a rate per step
+var random = new Random(1);
+
+Quad[] state = environment.Reset();
+for (long step = 0; step < 20_000; step++)
+{
+    int action = dqn.Act(state, epsilon.Epsilon(step), random);                 // ε-greedy
+    EnvironmentStep result = environment.Step(action);
+    foreach (Transition t in nStep.Add(state, action, result.Reward, result.Observation, result.Terminated, result.Truncated))
+        buffer.Add(t);
+    state = result.Done ? environment.Reset() : result.Observation;
+    if (buffer.Count >= 64) dqn.Train(buffer, batchSize: 64);                  // samples, trains with the weights, updates priorities
+}
+```
+
+With a uniform `ReplayBuffer<Transition>`, call `dqn.Train(buffer.Sample(64))`; `QLearningStep.Errors` holds the TD
+errors either way.
+
+### Actor-critic and PPO
+
+Both keep the actor (a `VectorPolicy<TAction>`) and the critic (a vector network with one output) as separate
+networks: the vector networks have one output vector and one backward pass, so a shared trunk with two heads is not
+supported. Advantages are GAE(λ); `BatchOptions.MaxGradientNorm` clips the gradients of both networks.
+
+`ActorCritic<TAction>` (A2C) takes one step of each network per rollout: the actor on -mean(A ln π) - c_H mean(H),
+the critic on c_V mean((V - R)²). `ProximalPolicyOptimization<TAction>` reuses the rollout for `Epochs` passes over
+shuffled minibatches on the clipped surrogate -min(r A, clip(r, 1 - ε, 1 + ε) A), r = π_θ/π_old, with optional value
+clipping (`ValueClipRange`) and early stopping when the approximate KL(π_old ‖ π_θ) of a minibatch, measured before
+its step, exceeds `TargetKullbackLeibler`. Both return `PolicyUpdateStatistics`: policy loss, value loss, entropy,
+approximate KL, clip fraction, epochs and minibatches.
+
+| Option | A2C | PPO |
+|---|---|---|
+| `Discount` γ, `Lambda` λ | 0.99, 0.95 | 0.99, 0.95 |
+| `ValueCoefficient` c_V, `EntropyCoefficient` c_H | 0.5, 0 | 0.5, 0 |
+| `NormalizeAdvantages` (over the rollout) | false | true |
+| `ClipRange` ε, `Epochs`, `MinibatchSize` | — | 0.2, 4, 64 |
+| `ValueClipRange`, `TargetKullbackLeibler` | — | 0 (off), 0 (off) |
+
+```csharp
+var actor = new GaussianPolicy(meanNetwork, initialLogStandardDeviation: 0, logStandardDeviationLearningRate: 0.01f);
+var ppo = new ProximalPolicyOptimization<Quad[]>(actor, critic, new ProximalPolicyOptions { MinibatchSize = 32, Seed = 3 });
+var collector = new RolloutCollector<Quad[]>(environment, actor, critic, seed: 4);
+for (int update = 0; update < 100; update++)
+{
+    PolicyUpdateStatistics statistics = ppo.Update(collector.Collect(2048));
+}
+Quad[] action = actor.Greedy(state);                                           // the mean, once trained
+```
+
+`PolicyObjectives` has the per-sample terms with their derivatives (clipped surrogate, k3 KL estimate, clipped value
+loss), and `PolicyLoss`/`ValueLoss` of the trainers give the batch losses with their gradients.
+
+### GRPO and GSPO for language models
+
+Group relative policy optimization (GRPO, DeepSeekMath 2024) trains a sequence policy without a critic: for every
+prompt the current policy π_old draws a group of G completions, a reward function scores them, and every completion
+gets the advantage A_i = (r_i - mean(r)) / (std(r) + ε) of its group, shared by all its tokens. Every token has the
+loss -min(r A_i, clip(r, 1 - ε, 1 + ε_high) A_i) + β D, with r = π_θ/π_old of the token and
+D = π_ref/π_θ - ln(π_ref/π_θ) - 1 the k3 estimate of the KL divergence from a frozen reference policy (β = 0 needs
+no reference). `GroupLossNormalization.SequenceMean` averages the token losses per completion and then over the
+completions, as in the paper; `TokenMean` averages over all tokens of the minibatch, as in DAPO, so long completions
+weigh more. Group sequence policy optimization (GSPO, 2025) uses one ratio per completion,
+s_i = (π_θ(y_i | x) / π_old(y_i | x))^(1/|y_i|) = exp(mean of the token log-ratios), clipped at the sequence level;
+its gradient is s_i A_i (1/|y_i|) Σ_t ∇ ln π_θ(y_i,t) where not clipped. The sequence ratio stays close to 1, so its
+clip range is far smaller than PPO's. GSPO-token has the same value and gradient while all tokens of a completion share
+the advantage, so it is not a separate option.
+
+Every step samples the groups, then runs `Iterations` passes over them, one step per minibatch of `MinibatchSize`
+completions (0: the whole batch); the first step starts at π_θ = π_old, where nothing is clipped and both methods take
+the advantage-weighted policy gradient. Transformers and recurrent networks compute the gradients of all completions of
+a minibatch with the weights before the step and update once.
+
+| Option | GRPO | GSPO |
+|---|---|---|
+| `GroupSize` G, `MaxCompletionLength` | 8, 16 | 8, 16 |
+| `Iterations` μ, `MinibatchSize` | 1, 0 (whole batch) | 1, 0 |
+| clip range | `ClipRange` 0.2 (`ClipRangeHigh` = ε unless set) | `ClipRangeLow` 3e-4, `ClipRangeHigh` 4e-4 |
+| `KullbackLeiblerCoefficient` β | 0.04 | 0 |
+| `AdvantageEpsilon`, `ScaleAdvantages` (false: r - mean, as Dr. GRPO) | 1e-4, true | 1e-4, true |
+
+```csharp
+ILanguageModel model = NetworkFactory.BuildLanguageModel(settings, tokenizer, transformer);
+var policy = new LanguageModelPolicy(model);                     // begin token, prompt, completion; stops at the end token
+var reference = new LanguageModelPolicy(frozenCopy);             // e.g. loaded from a saved copy of the model
+Quad Reward(int[] prompt, int[] completion) => (Quad)(completion.Count(t => t == target) / 16.0);
+
+var grpo = new GroupRelativePolicyOptimization(policy, Reward,
+    new GroupRelativePolicyOptions { GroupSize = 8, MaxCompletionLength = 16, Iterations = 2, MinibatchSize = 16, Seed = 1 }, reference);
+GroupStepStatistics statistics = grpo.Step(prompts);             // mean reward, loss, clip fraction, KL, completion length
+
+var gspo = new GroupSequencePolicyOptimization(policy, Reward, new GroupSequencePolicyOptions { Seed = 1 });
+gspo.Step(prompts);
+```
+
+`LanguageModelPolicy` samples at temperature 1 without top-k or top-p, so the recorded log-probabilities are those of
+the policy; the begin token, the prompt and the completion must fit into the context. The completion passed to the
+reward ends with the stop token when one was drawn. Like `ILanguageModel.Train`, only the sequence network learns, not
+the token embeddings. Any other policy implements `ISequencePolicy` (sample, log-probabilities, train on a loss of
+them); `VectorSequencePolicy` builds one from a `CategoricalPolicy` and an encoder of the tokens so far.
+
+The tests check the replay buffers (wrap-around, seeded sampling, sum-tree prefix sums, sampling in proportion to the
+priorities, importance weights, β annealing), n-step transitions, returns and GAE with truncation by hand, the
+gradients of every loss against finite differences (also in the clipped regions, where they vanish, and through a
+small network to its inputs), the group advantages, the k3 estimate, and that GRPO and GSPO take the advantage-weighted
+policy gradient at π_θ = π_old. They also learn: DQN with prioritized n-step replay and Double DQN, and with uniform
+replay and hard target updates, solves a corridor; A2C and PPO find the paying action of every situation of a bandit;
+PPO walks a corridor with truncated episodes and learns a continuous action; GRPO and GSPO raise the share of a target
+token in the completions of a small transformer language model from 4% to over 90% within 25 steps.
+
 ## Activation functions
 
 Every neuron, matrix layer, graph node, convolution and feed-forward block applies the activation of its

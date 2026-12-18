@@ -19,5 +19,11 @@
         /// State after the action, or null when the episode ended with it, so nothing more is to be expected
         /// </summary>
         public Quad[] NextState { get; set; }
+
+        /// <summary>
+        /// Number of steps <see cref="Reward"/> covers: an n-step transition sums the discounted rewards of n steps and
+        /// its <see cref="NextState"/> is the state n steps later, so its value is discounted by γ^n. 1 by default
+        /// </summary>
+        public int Steps { get; set; } = 1;
     }
 }
