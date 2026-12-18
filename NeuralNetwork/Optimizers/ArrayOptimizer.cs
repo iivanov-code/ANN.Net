@@ -30,6 +30,19 @@ namespace ANN.Net.Optimizers
         private readonly Quad[] collected;
         private bool received;
         private uint t = 1;
+
+        // Lookahead: the slow values, and the steps taken in the current cycle, as LearningRateOptimizer.LookAhead
+        // keeps them for one value
+        private Quad[] slow;
+        private int lookaheadPosition;
+
+        // LAMB: the step of every value before the trust ratio, and whether the step came in pieces, so that Advance
+        // applies it to the whole tensor
+        [NonSerialized]
+        private Quad[] pending;
+
+        [NonSerialized]
+        private bool deferred;
         private Quad correction1, correction2, nextCorrection1;
 
         /// <summary>
@@ -67,11 +80,17 @@ namespace ANN.Net.Optimizers
                 case OptimizerTypes.Momentum:
                 case OptimizerTypes.Nesterov:
                 case OptimizerTypes.RMSprop:
+                case OptimizerTypes.Adagrad:
                     v = new Quad[length];
+                    break;
+                case OptimizerTypes.Lion:
+                    m = new Quad[length];
                     break;
                 case OptimizerTypes.Adam:
                 case OptimizerTypes.AdaMax:
                 case OptimizerTypes.Nadam:
+                case OptimizerTypes.Adadelta:
+                case OptimizerTypes.Lamb:
                     m = new Quad[length];
                     v = new Quad[length];
                     break;
@@ -300,6 +319,15 @@ namespace ANN.Net.Optimizers
             // in quantization-aware training the steps change the full-precision values; Advance rounds them again
             if (master != null) values = master.AsSpan(start, values.Length);
 
+            // Lookahead: a cycle starts from the values before its first step
+            if (CycleStarts) values.CopyTo((slow ??= new Quad[Length]).AsSpan(start, values.Length));
+
+            if (rule == OptimizerTypes.Lamb)
+            {
+                LambStep(values, gradients, start);
+                return;
+            }
+
             // decoupled weight decay: the values shrink first, then the rule updates them as without decay
             if (WeightDecay != 0) Utils.VectorMath.Scale(DecayFactor, values, values);
 
@@ -308,6 +336,85 @@ namespace ANN.Net.Optimizers
             {
                 values[i] = Rule(start + i, gradients[i], values[i]);
             }
+
+            if (CycleEnds) Synchronize(values, start);
+        }
+
+        /// <summary>
+        /// The steps of the current Lookahead cycle taken so far; 0 without Lookahead
+        /// </summary>
+        private int CyclePosition => LookaheadSteps > 0 && lookaheadPosition < LookaheadSteps ? lookaheadPosition : 0;
+
+        /// <summary>
+        /// Whether this step is the first of a Lookahead cycle
+        /// </summary>
+        private bool CycleStarts => LookaheadSteps > 0 && CyclePosition == 0;
+
+        /// <summary>
+        /// Whether this step is the last of a Lookahead cycle, after which the slow values move toward the fast ones
+        /// </summary>
+        private bool CycleEnds => LookaheadSteps > 0 && CyclePosition + 1 >= LookaheadSteps;
+
+        /// <summary>
+        /// The end of a Lookahead cycle: the slow values move α of the way to the values, which become them
+        /// </summary>
+        private void Synchronize(Span<Quad> values, int start)
+        {
+            float alpha = LookaheadAlpha;
+            for (int i = 0; i < values.Length; i++)
+            {
+                Quad synchronized = LookaheadInterpolation(slow[start + i], values[i], alpha);
+                slow[start + i] = synchronized;
+                values[i] = synchronized;
+            }
+        }
+
+        /// <summary>
+        /// The LAMB step of elements <paramref name="start"/> on: the moving averages, and the step before the trust
+        /// ratio. The trust ratio needs the whole tensor, so a step of the whole tensor is applied at once, and a step
+        /// in pieces by <see cref="Advance"/>
+        /// </summary>
+        private void LambStep(Span<Quad> values, ReadOnlySpan<Quad> gradients, int start)
+        {
+            pending ??= new Quad[Length];
+            for (int i = 0; i < values.Length; i++) pending[start + i] = LambDirection(start + i, gradients[i], values[i]);
+
+            if (start == 0 && values.Length == Length) ApplyLamb(values);
+            else deferred = true;
+        }
+
+        private Quad LambDirection(int index, Quad gradient, Quad weight)
+        {
+            m[index] = (Beta1 * m[index]) + ((1 - Beta1) * gradient);
+            v[index] = (Beta2 * v[index]) + ((1 - Beta2) * gradient * gradient);
+            Quad mHat = m[index] / correction1;
+            Quad vHatValue = v[index] / correction2;
+            return Lamb.Direction(mHat, vHatValue, weight, WeightDecay);
+        }
+
+        /// <summary>
+        /// Applies the pending LAMB steps scaled by the trust ratio ‖values‖ / ‖steps‖ (1 when either is 0, and for a
+        /// tensor of one value), then the end of a Lookahead cycle
+        /// </summary>
+        private void ApplyLamb(Span<Quad> values)
+        {
+            Quad ratio = 1;
+            if (Length > 1)
+            {
+                double weights = 0, steps = 0;
+                for (int i = 0; i < Length; i++)
+                {
+                    weights += (double)values[i] * values[i];
+                    steps += (double)pending[i] * pending[i];
+                }
+
+                if (weights > 0 && steps > 0) ratio = (Quad)(Sqrt(weights) / Sqrt(steps));
+            }
+
+            for (int i = 0; i < Length; i++) values[i] -= LearningRate * ratio * pending[i];
+
+            deferred = false;
+            if (CycleEnds) Synchronize(values, 0);
         }
 
         private static Span<float> Floats(Span<Quad> values) => MemoryMarshal.Cast<Quad, float>(values);
@@ -429,7 +536,21 @@ namespace ANN.Net.Optimizers
                 return weight;
             }
 
-            return Rule(index, gradient, Decay(weight));
+            if (CycleStarts) (slow ??= new Quad[Length])[index] = weight;
+            if (rule == OptimizerTypes.Lamb)
+            {
+                // the trust ratio needs every value, so Advance applies the step to the tensor
+                pending ??= new Quad[Length];
+                pending[index] = LambDirection(index, gradient, weight);
+                deferred = true;
+                return weight;
+            }
+
+            Quad updated = Rule(index, gradient, Decay(weight));
+            if (!CycleEnds) return updated;
+
+            slow[index] = LookaheadInterpolation(slow[index], updated, LookaheadAlpha);
+            return slow[index];
         }
 
         /// <summary>
@@ -490,18 +611,47 @@ namespace ANN.Net.Optimizers
                     return weight - (LearningRate * mCorrected / ((Quad)Sqrt(vCorrected) + Epsilon));
                 }
 
+                case OptimizerTypes.Adagrad:
+                    v[index] += gradient * gradient;
+                    return weight - (LearningRate * gradient / ((Quad)Sqrt(v[index]) + Adagrad.Epsilon));
+
+                case OptimizerTypes.Adadelta:
+                {
+                    m[index] = (Adadelta.Rho * m[index]) + ((1 - Adadelta.Rho) * gradient * gradient);
+                    Quad delta = (Quad)Sqrt(v[index] + Adadelta.Epsilon) / (Quad)Sqrt(m[index] + Adadelta.Epsilon) * gradient;
+                    v[index] = (Adadelta.Rho * v[index]) + ((1 - Adadelta.Rho) * delta * delta);
+                    return weight - (LearningRate * delta);
+                }
+
+                case OptimizerTypes.Lion:
+                {
+                    Quad direction = Lion.Sign((Lion.Beta1 * m[index]) + ((1 - Lion.Beta1) * gradient));
+                    m[index] = (Lion.Beta2 * m[index]) + ((1 - Lion.Beta2) * gradient);
+                    return weight - (LearningRate * direction);
+                }
+
                 default:
                     throw new InvalidOperationException($"Unknown optimizer {Type}");
             }
         }
 
         /// <summary>
-        /// Ends a step: the bias corrections of Adam, AdaMax, Nadam and AMSGrad move on
+        /// Ends a step: a LAMB step given in pieces is applied to the tensor, the bias corrections of Adam, AdaMax, Nadam,
+        /// AMSGrad and LAMB move on, and so does the Lookahead cycle
         /// </summary>
         public void Advance()
         {
             if (collected != null) return;
 
+            if (deferred)
+            {
+                if (master != null) ApplyLamb(master);
+                else if (quantizable != null) ApplyLamb(quantizable().Slice(0, Length));
+                else throw new InvalidOperationException("LAMB needs the whole tensor to apply a step given in pieces");
+            }
+
+            lookaheadPosition = CycleEnds ? 0 : CyclePosition + 1;
+            if (LookaheadSteps == 0) lookaheadPosition = 0;
             t++;
             Prepare();
             if (master != null) Round();
@@ -510,14 +660,19 @@ namespace ANN.Net.Optimizers
         /// <summary>
         /// Whether the rule counts its steps for a bias correction
         /// </summary>
-        private bool HasStep => rule is OptimizerTypes.Adam or OptimizerTypes.AdaMax or OptimizerTypes.Nadam or OptimizerTypes.AmsGrad;
+        private bool HasStep => rule is OptimizerTypes.Adam or OptimizerTypes.AdaMax or OptimizerTypes.Nadam or OptimizerTypes.AmsGrad or OptimizerTypes.Lamb;
+
+        /// <summary>
+        /// Whether a Lookahead cycle is under way, whose slow values a checkpoint must keep
+        /// </summary>
+        private bool InCycle => CyclePosition > 0 && slow != null;
 
         private Quad[][] StateArrays => new[] { m, v, vHat }.Where(x => x != null).ToArray();
 
         public OptimizerState SaveState()
         {
             if (collected != null) throw new InvalidOperationException("A collector keeps no state");
-            if (StatePerValue == 0 && !HasStep && master == null) return null;
+            if (StatePerValue == 0 && !HasStep && master == null && !InCycle) return null;
 
             var values = new float[StatePerValue * Length];
             int offset = 0;
@@ -532,7 +687,9 @@ namespace ANN.Net.Optimizers
                 Step = HasStep ? t : null,
                 Values = values,
                 Quantization = quantization,
-                Master = master == null ? null : MemoryMarshal.Cast<Quad, float>(master.AsSpan()).ToArray()
+                Master = master == null ? null : MemoryMarshal.Cast<Quad, float>(master.AsSpan()).ToArray(),
+                LookaheadPosition = InCycle ? CyclePosition : null,
+                Slow = InCycle ? MemoryMarshal.Cast<Quad, float>(slow.AsSpan()).ToArray() : null
             };
         }
 
@@ -549,6 +706,9 @@ namespace ANN.Net.Optimizers
 
             RestoreStep(state);
             RestoreMaster(state.Quantization, state.Master);
+
+            lookaheadPosition = OptimizerState.CheckedLookahead(state, Length);
+            if (lookaheadPosition > 0) slow = state.Slow.Select(x => (Quad)x).ToArray();
         }
 
         /// <summary>
@@ -579,8 +739,14 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public OptimizerState StateAt(int index)
         {
-            if (StatePerValue == 0 && !HasStep) return null;
-            return new OptimizerState { Step = HasStep ? t : null, Values = StateArrays.Select(x => (float)x[index]).ToArray() };
+            if (StatePerValue == 0 && !HasStep && !InCycle) return null;
+            return new OptimizerState
+            {
+                Step = HasStep ? t : null,
+                Values = StateArrays.Select(x => (float)x[index]).ToArray(),
+                LookaheadPosition = InCycle ? CyclePosition : null,
+                Slow = InCycle ? new[] { (float)slow[index] } : null
+            };
         }
 
         /// <summary>
@@ -592,6 +758,9 @@ namespace ANN.Net.Optimizers
             Quad[][] arrays = StateArrays;
             for (int k = 0; k < arrays.Length; k++) arrays[k][index] = values[k];
             RestoreStep(state);
+
+            lookaheadPosition = OptimizerState.CheckedLookahead(state, 1);
+            if (lookaheadPosition > 0) (slow ??= new Quad[Length])[index] = state.Slow[0];
         }
 
         private void RestoreStep(OptimizerState state)

@@ -10,6 +10,7 @@ using ANN.Net.Abstractions.Optimizers;
 using ANN.Net.Abstractions.Settings;
 using ANN.Net.Connections;
 using ANN.Net.Neurons;
+using ANN.Net.Optimizers;
 using ANN.Net.Utils;
 
 namespace ANN.Net
@@ -315,14 +316,15 @@ namespace ANN.Net
         /// <summary>
         /// One optimizer for all synapses of a layer when the optimizer keeps no state (plain gradient descent), so a
         /// layer holds one optimizer object instead of one per synapse; null for optimizers with state. Setting the
-        /// learning rate through the optimizers collection works as before
+        /// learning rate through the optimizers collection works as before; Lookahead, which keeps a slow value per
+        /// synapse, does not
         /// </summary>
         internal static IOptimizer SharedOptimizer(OptimizerTypes type, ICollection<LearningRateOptimizer> optimizers)
         {
             if (type != OptimizerTypes.Normal) return null;
 
-            IOptimizer optimizer = NetworkUtils.GetOptimizer(type);
-            optimizers.Add((LearningRateOptimizer)optimizer);
+            var optimizer = new SharedNormal();
+            optimizers.Add(optimizer);
             return optimizer;
         }
 

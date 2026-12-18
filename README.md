@@ -195,6 +195,39 @@ batch. Transformers with neuron feed-forward networks cannot train in batches.
 | Small ResNet, 3 × 32 × 32, batch 32 | 119 ms per image | 34 ms | 3.5× |
 | Transformer d = 64, 32 tokens, batch 32 | 15.6 ms per sequence | 4.2 ms | 3.7× |
 
+### Gradient accumulation
+
+A batch larger than memory allows can be trained in pieces: `BatchOptions.AccumulateGradients` adds the gradients of a
+`TrainBatch` to those collected since the last update and leaves the weights unchanged; the next `TrainBatch` without
+it updates every weight once with the mean gradient of all those samples, as one batch of all of them would (up to the
+order in which float gradients are added). Clipping (`MaxGradientNorm`) applies once, to the accumulated mean. The
+training loop does this with `TrainingOptions.GradientAccumulationSteps`:
+
+```csharp
+NetworkTrainer.Fit(network, inputs, targets, new TrainingOptions
+{
+    BatchSize = 16,
+    GradientAccumulationSteps = 4,      // one update per 4 batches of 16: an effective batch of 64
+    Schedule = LearningRateSchedule.Cosine(totalSteps: epochs * updatesPerEpoch),
+    BatchOptions = new BatchOptions { MaxGradientNorm = 1 }
+});
+
+// or by hand
+network.TrainBatch(firstHalf, firstTargets, new BatchOptions { AccumulateGradients = true });
+network.TrainBatch(secondHalf, secondTargets);       // one update with the mean of both halves
+```
+
+It works for every network with `TrainBatch` (matrix, convolutional, transformer, recurrent, encoder-decoder and graph
+neural networks) and in `Fit`, `FitSequences`, `FitEncoderDecoder`, `FitGraphs` and distillation; a value above 1 makes
+`Fit` train through `TrainBatch` also with a batch size of 1, so neuron networks, which train sample by sample, refuse
+it. The learning rate schedule advances once per update, not per batch. The last group of an epoch may hold fewer
+batches: it is applied at the end of the epoch with the mean of the samples it has, as a smaller last batch would be,
+so no gradient carries over into the next epoch. Batch normalization and dropout advance batch by batch as before. The
+accumulated gradients live only in the training replicas: a network saved between the batches of a group (the training
+loop never does) holds the weights of the last update, and the gradients collected since are not in the file. The tests
+check that micro-batches of uneven sizes give the weights of one large batch for every kind of network, also through
+the training loop with a schedule and clipping.
+
 ## Training loop: validation, early stopping and the best network
 
 `NetworkTrainer.Fit` trains any network that learns from targets for a number of epochs, visiting the samples in a new
@@ -225,9 +258,10 @@ foreach (EpochResult epoch in result.History) Console.WriteLine($"{epoch.Epoch}:
   optimizers start afresh, as after loading any saved network. The trained network itself stays as the last epoch left
   it. Set `KeepBestNetwork = false` to skip the copies.
 - **Batches** of more than one sample use `TrainBatch` and need a matrix or convolutional network; other networks train
-  sample by sample.
-- **Learning rate schedules**: `Schedule` sets every optimizer's learning rate before each update to its starting rate
-  times the schedule's factor, and puts the starting rates back at the end. `EpochResult.LearningRateFactor` records
+  sample by sample. `GradientAccumulationSteps` updates once per that many batches (see
+  [Gradient accumulation](#gradient-accumulation)).
+- **Learning rate schedules**: `Schedule` sets every optimizer's learning rate before each update (not each accumulated
+  batch) to its starting rate times the schedule's factor, and puts the starting rates back at the end. `EpochResult.LearningRateFactor` records
   the factor after every epoch.
 - **Gradient clipping**: `BatchOptions = new BatchOptions { MaxGradientNorm = 1 }` scales the mean gradient of every
   batch down to at most that global L2 norm (all tensors together). It applies to every `TrainBatch`, so with
@@ -489,7 +523,7 @@ that means for 32 GB (32 GiB, before the room the operating system and runtime n
 | Network | Bytes per parameter | Parameters in 32 GB |
 |---|---|---|
 | Neuron network (`BuildFFN`), plain gradient descent | 70 | 0.49 billion |
-| Neuron network, Adam | 125 | 0.27 billion |
+| Neuron network, Adam | ≈ 133 | 0.26 billion |
 | Graph network (`BuildGraph`, NEAT), per connection | ≈ 200 | 0.17 billion |
 | Matrix, convolutional or transformer network, plain gradient descent | 4 | 8.6 billion |
 | … Momentum, Nesterov or RMSprop (one state value per weight) | 8 | 4.3 billion |
@@ -524,20 +558,60 @@ before training (`network.Optimizers`):
 | `AmsGrad` | Adam with the largest squared average so far, bias-corrected as in PyTorch | 0.001 – 0.01 |
 | `RMSprop` | moving average of squared gradients (ρ = 0.9) | 0.001 – 0.005 |
 | `AdamW` | Adam with decoupled weight decay 0.01 (Loshchilov and Hutter), as `torch.optim.AdamW` | 0.001 – 0.01 |
+| `Adagrad` | divides by the root of the sum of all squared gradients, as `torch.optim.Adagrad` (ε = 1e-10, no rate decay) | 0.01 – 0.1 |
+| `Adadelta` | ratio of the root mean squares of the steps and of the gradients, as `torch.optim.Adadelta` (ρ = 0.9, ε = 1e-6) | 1 (as in the paper) |
+| `Lion` | sign of an interpolation of momentum and gradient (Chen et al.; β1 = 0.9, β2 = 0.99), every step the size of the rate | 3 – 10 × smaller than AdamW |
+| `Lamb` | Adam step (ε = 1e-6) plus weight decay × value, scaled per tensor by the trust ratio ‖values‖ / ‖step‖ (You et al.) | 0.001 – 0.01 |
 
 Every optimizer has a `WeightDecay` (0 by default; 0.01 for AdamW). Each step first shrinks the values by learning
 rate × weight decay of themselves, then applies the update, so the decay does not pass through the moving averages of
-Adam-like optimizers. It applies to every value the optimizer updates, biases included. It is saved with the network,
-and matrix networks train bit-identically to neuron networks with it.
+Adam-like optimizers (for Lion this is the decay of its paper). It applies to every value the optimizer updates, biases
+included. It is saved with the network, and matrix networks train bit-identically to neuron networks with it. LAMB is
+the exception: as in its paper the decay is added to the Adam step and goes through the trust ratio with it.
 
 ```csharp
 foreach (LearningRateOptimizer optimizer in network.Optimizers) optimizer.WeightDecay = 1e-4f;
 ```
 
+LAMB's trust ratio is that of every weight array of matrix, convolutional, recurrent, graph neural and transformer
+networks (a weight matrix, a bias vector, a normalization gain, an embedding row); a step given in pieces, as matrix
+layers give it row by row, is applied once the whole array is known. An array of one value, and the optimizers of one
+synapse each of layered and graph networks, take the trust ratio 1, since the ratio of a single value would only let it
+shrink or grow and never change its sign: there LAMB is Adam with the weight decay added to the step. Convert a layered
+network with `NetworkFactory.ToMatrix` to train it with layer-wise LAMB. Because LAMB moves every array by about the
+learning rate times its norm, it usually takes a smaller rate than Adam on small networks, and some weight decay.
+
 The tests compare every optimizer, and the array optimizers, with the weights PyTorch's own optimizers produce, and train a layered network, a graph network, a
 1-D convolutional layered network, a convolutional network and a transformer with each of them. AdamW is checked
 against the published rule of `torch.optim.AdamW` (the decay, then Adam) but not yet against weights from PyTorch
-itself.
+itself; so are Adagrad and Adadelta against the published rules of `torch.optim.Adagrad` and `torch.optim.Adadelta`,
+and Lion and LAMB, which PyTorch does not ship, against their papers, each also against steps computed by hand.
+Every optimizer resumes bit for bit from a checkpoint of neuron, matrix and convolutional networks; the four new ones
+and Lookahead also of transformers, recurrent networks and word2vec.
+
+### Lookahead
+
+Lookahead (Zhang, Lucas, Hinton and Ba) works on top of every optimizer type. The optimizer moves the weights as usual
+("fast" weights); Lookahead also keeps "slow" weights, and after every `LookaheadSteps` steps the slow weights move
+`LookaheadAlpha` of the way to the fast ones, and the fast weights start again from there:
+
+```csharp
+foreach (LearningRateOptimizer optimizer in network.Optimizers)
+{
+    optimizer.LookaheadSteps = 5;      // k: 0 (the default) turns it off; 5 to 10 in the paper
+    optimizer.LookaheadAlpha = 0.5f;   // α in (0, 1], 0.5 by default
+}
+```
+
+The base optimizer keeps its own state (moving averages, step counts) across the synchronizations, as in the paper.
+The slow weights are the weights at the start of every cycle, so Lookahead needs no initialization and can be turned
+on during training. While it is on, array optimizers keep four more bytes per weight, and the optimizer of a single
+synapse a small object. The settings are saved by `NetworkSerializer` and `ModelSerializer`, and a checkpoint saved in
+the middle of a cycle (`SaveOptions.OptimizerState`) holds the slow weights and the position in the cycle, so training
+resumes bit for bit. Layered and graph networks with plain gradient descent share
+one `Normal` optimizer per layer, which has no room for a slow weight per synapse and refuses Lookahead
+(`NotSupportedException`); every other optimizer type, and plain gradient descent in matrix, convolutional, transformer,
+recurrent and graph neural networks, take it.
 
 ### Weight initialization
 
@@ -1028,8 +1102,9 @@ INetwork resumed = NetworkSerializer.Load("checkpoint.ann");   // trains on exac
 ```
 
 This covers neuron, graph, matrix and convolutional networks, also inside networks of networks. Each weight's
-optimizer adds its state: two values and the step count for Adam, AdamW, AdaMax and Nadam, three for AMSGrad, one for
-RMSprop, Momentum and Nesterov, and nothing for plain gradient descent. The tests train every optimizer, save, load and
+optimizer adds its state: two values and the step count for Adam, AdamW, AdaMax, Nadam and LAMB, three for AMSGrad,
+two for Adadelta, one for RMSprop, Momentum, Nesterov, Adagrad and Lion, and nothing for plain gradient descent; with
+Lookahead in the middle of a cycle also the slow weight and the position in the cycle. The tests train every optimizer, save, load and
 check that the loaded network and the original stay identical through further training, while a copy saved without
 the state drifts apart.
 

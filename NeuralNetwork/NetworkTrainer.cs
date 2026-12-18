@@ -61,8 +61,8 @@ namespace ANN.Net
                 return network.Backpropagate(targets[i]);
             }
 
-            Quad TrainMany(IReadOnlyList<int> batch) => network.TrainBatch(batch.Select(i => sequences[i]).ToArray(), batch.Select(i => targets[i]).ToArray(),
-                                                                           options.BatchOptions);
+            Quad TrainMany(IReadOnlyList<int> batch, BatchOptions batchOptions) => network.TrainBatch(batch.Select(i => sequences[i]).ToArray(), batch.Select(i => targets[i]).ToArray(),
+                                                                                                    batchOptions);
 
             (Quad, Quad?) Validate() => validationSequences != null
                 ? EvaluateSequences(network, validationSequences, validationTargets, network.Propagate, network.OutputApplySoftMax, options.Accuracy, collector)
@@ -94,8 +94,8 @@ namespace ANN.Net
             var (training, split) = SplitIndexes(sources.Count, options, validation != null);
             MetricCollector collector = MetricCollector.For(options);
 
-            Quad TrainMany(IReadOnlyList<int> batch) => network.TrainBatch(batch.Select(i => sources[i]).ToArray(), batch.Select(i => decoderInputs[i]).ToArray(),
-                                                                           batch.Select(i => targets[i]).ToArray(), options.BatchOptions);
+            Quad TrainMany(IReadOnlyList<int> batch, BatchOptions batchOptions) => network.TrainBatch(batch.Select(i => sources[i]).ToArray(), batch.Select(i => decoderInputs[i]).ToArray(),
+                                                                                                    batch.Select(i => targets[i]).ToArray(), batchOptions);
 
             (Quad, Quad?) Validate()
             {
@@ -130,8 +130,8 @@ namespace ANN.Net
             var (training, split) = SplitIndexes(graphs.Count, options, validationGraphs != null);
             MetricCollector collector = MetricCollector.For(options);
 
-            Quad TrainMany(IReadOnlyList<int> batch) => network.TrainBatch(batch.Select(i => graphs[i]).ToArray(), batch.Select(i => targets[i]).ToArray(),
-                                                                           options.BatchOptions);
+            Quad TrainMany(IReadOnlyList<int> batch, BatchOptions batchOptions) => network.TrainBatch(batch.Select(i => graphs[i]).ToArray(), batch.Select(i => targets[i]).ToArray(),
+                                                                                                    batchOptions);
 
             (Quad, Quad?) Validate() => validationGraphs != null
                 ? EvaluateSequences(network, validationGraphs, validationTargets, network.Propagate, network.OutputApplySoftMax, options.Accuracy, collector)
@@ -303,6 +303,7 @@ namespace ANN.Net
             if (inputs.Count == 0) throw new ArgumentException("At least one sample is needed", nameof(inputs));
             if (options.Epochs < 1) throw new ArgumentOutOfRangeException(nameof(options), options.Epochs, "At least one epoch is needed");
             if (options.BatchSize < 1) throw new ArgumentOutOfRangeException(nameof(options), options.BatchSize, "The batch size must be at least 1");
+            CheckAccumulation(options);
             if (!(options.ValidationSplit >= 0 && options.ValidationSplit < 1))
                 throw new ArgumentOutOfRangeException(nameof(options), options.ValidationSplit, "The validation split must be in [0, 1)");
             if (options.Patience < 0) throw new ArgumentOutOfRangeException(nameof(options), options.Patience, "The patience must not be negative");
@@ -346,19 +347,56 @@ namespace ANN.Net
             return (training, validationInputs, validationTargets);
         }
 
+        private static void CheckAccumulation(TrainingOptions options)
+        {
+            if (options.GradientAccumulationSteps < 1)
+                throw new ArgumentOutOfRangeException(nameof(options), options.GradientAccumulationSteps, "At least one batch per update is needed");
+            if (options.BatchOptions?.AccumulateGradients == true)
+                throw new ArgumentException("The training loop accumulates gradients by GradientAccumulationSteps, not by BatchOptions.AccumulateGradients", nameof(options));
+        }
+
+        /// <summary>
+        /// Whether every batch goes through <c>TrainBatch</c>: batches of more than one sample, clipping, which needs the
+        /// gradient of the batch, and gradient accumulation
+        /// </summary>
+        private static bool TrainsInBatches(TrainingOptions options) =>
+            options.BatchSize > 1 || options.BatchOptions?.MaxGradientNorm > 0 || options.GradientAccumulationSteps > 1;
+
+        /// <summary>
+        /// The batch options of the batch that starts at <paramref name="start"/> of an epoch of <paramref name="count"/>
+        /// samples, and whether it updates the weights: with gradient accumulation only the last batch of every group of
+        /// <see cref="TrainingOptions.GradientAccumulationSteps"/> and the last batch of the epoch do
+        /// </summary>
+        private static BatchOptions BatchOptionsAt(TrainingOptions options, int start, int count, out bool update)
+        {
+            int steps = options.GradientAccumulationSteps;
+            update = steps == 1 || ((start / options.BatchSize) + 1) % steps == 0 || start + options.BatchSize >= count;
+            if (steps == 1) return options.BatchOptions;
+
+            BatchOptions given = options.BatchOptions ?? new BatchOptions();
+            return new BatchOptions
+            {
+                ChunkSize = given.ChunkSize,
+                MaxDegreeOfParallelism = given.MaxDegreeOfParallelism,
+                MaxGradientNorm = given.MaxGradientNorm,
+                AccumulateGradients = !update
+            };
+        }
+
         /// <summary>
         /// TrainBatch of the network for batches of more than one sample
         /// </summary>
         private static Func<IReadOnlyList<Quad[]>, IReadOnlyList<Quad[]>, BatchOptions, Quad> BatchTrainer(INetwork network, TrainingOptions options)
         {
-            // clipping needs the gradient of the batch, so a batch of one sample goes through TrainBatch too
-            if (options.BatchSize == 1 && !(options.BatchOptions?.MaxGradientNorm > 0)) return null;
+            // clipping needs the gradient of the batch, so a batch of one sample goes through TrainBatch too, and so
+            // does gradient accumulation
+            if (!TrainsInBatches(options)) return null;
 
             return network switch
             {
                 IMatrixNetwork matrix => matrix.TrainBatch,
                 IConvolutionalNetwork convolutional => convolutional.TrainBatch,
-                _ => throw new NotSupportedException($"A {network.GetType().Name} trains sample by sample; use a batch size of 1")
+                _ => throw new NotSupportedException($"A {network.GetType().Name} trains sample by sample; use a batch size of 1 without clipping or gradient accumulation")
             };
         }
 
@@ -401,8 +439,8 @@ namespace ANN.Net
                         }
                     }
 
-                    loss += (float)trainBatch(batchInputs, batchTargets, options.BatchOptions) * (double)size;
-                    updated();
+                    loss += (float)trainBatch(batchInputs, batchTargets, BatchOptionsAt(options, start, order.Count, out bool update)) * (double)size;
+                    if (update) updated();
                 }
             }
 
@@ -455,6 +493,7 @@ namespace ANN.Net
             if (samples.Count == 0) throw new ArgumentException("At least one sample is needed", nameof(samples));
             if (options.Epochs < 1) throw new ArgumentOutOfRangeException(nameof(options), options.Epochs, "At least one epoch is needed");
             if (options.BatchSize < 1) throw new ArgumentOutOfRangeException(nameof(options), options.BatchSize, "The batch size must be at least 1");
+            CheckAccumulation(options);
             if (!(options.ValidationSplit >= 0 && options.ValidationSplit < 1))
                 throw new ArgumentOutOfRangeException(nameof(options), options.ValidationSplit, "The validation split must be in [0, 1)");
             if (options.Patience < 0) throw new ArgumentOutOfRangeException(nameof(options), options.Patience, "The patience must not be negative");
@@ -487,12 +526,12 @@ namespace ANN.Net
         /// targets, measured before the step
         /// </summary>
         private static (Quad Loss, Quad? Accuracy) SequenceEpoch(object network, List<int> order, TrainingOptions options, Func<int, Quad> trainOne,
-                                                                 Func<IReadOnlyList<int>, Quad> trainMany, Func<int, Quad[][]> propagate, Func<int, Quad[][]> targetsOf,
+                                                                 Func<IReadOnlyList<int>, BatchOptions, Quad> trainMany, Func<int, Quad[][]> propagate, Func<int, Quad[][]> targetsOf,
                                                                  Action updated)
         {
             double loss = 0;
             int correct = 0, counted = 0;
-            bool single = options.BatchSize == 1 && !(options.BatchOptions?.MaxGradientNorm > 0) && trainOne != null;
+            bool single = !TrainsInBatches(options) && trainOne != null;
             for (int start = 0; start < order.Count; start += options.BatchSize)
             {
                 int size = Math.Min(options.BatchSize, order.Count - start);
@@ -502,6 +541,7 @@ namespace ANN.Net
                     foreach (int i in batch) (correct, counted) = Count(propagate(i), targetsOf(i), correct, counted);
                 }
 
+                bool update = true;
                 if (single)
                 {
                     loss += (float)trainOne(batch[0]);
@@ -510,15 +550,15 @@ namespace ANN.Net
                 {
                     try
                     {
-                        loss += (float)trainMany(batch) * (double)size;
+                        loss += (float)trainMany(batch, BatchOptionsAt(options, start, order.Count, out update)) * (double)size;
                     }
-                    catch (NotSupportedException) when (trainOne != null && size == 1)
+                    catch (NotSupportedException) when (trainOne != null && size == 1 && options.GradientAccumulationSteps == 1)
                     {
                         loss += (float)trainOne(batch[0]);
                     }
                 }
 
-                updated();
+                if (update) updated();
             }
 
             _ = network;

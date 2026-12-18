@@ -173,6 +173,11 @@ namespace ANN.Net.Serialization
         public float? WeightDecay { get; set; }
 
         /// <summary>
+        /// Lookahead of the layer's optimizer, when it has it
+        /// </summary>
+        public LookaheadDocument Lookahead { get; set; }
+
+        /// <summary>
         /// What the layer's optimizer remembers between steps, when the file is a checkpoint
         /// </summary>
         public Optimizers.OptimizerState State { get; set; }

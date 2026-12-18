@@ -64,9 +64,13 @@ namespace ANN.Net.Tests.Optimizers
                 weight = ((IOptimizer)optimizer).Calculate(0, weight);
                 array.Update(values, new Quad[2]);
                 double expected = 2 * Math.Pow(0.95, step);
+
+                // LAMB's decay goes through the trust ratio ‖w‖ / ‖λw‖ = 1 / λ of the tensor, so a tensor shrinks by the
+                // learning rate of itself whatever the decay; one value takes the ratio 1
+                double tensor = type == OptimizerTypes.Lamb ? 2 * Math.Pow(0.9, step) : expected;
                 Assert.Equal(expected, (float)weight, 5);
-                Assert.Equal(expected, (float)values[0], 5);
-                Assert.Equal(-expected, (float)values[1], 5);
+                Assert.Equal(tensor, (float)values[0], 5);
+                Assert.Equal(-tensor, (float)values[1], 5);
             }
         }
 

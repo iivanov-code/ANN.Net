@@ -74,6 +74,37 @@ namespace ANN.Net.Utils
             decaying.WeightDecay = weightDecay.Value;
         }
 
+        /// <summary>
+        /// The Lookahead settings to save for <paramref name="optimizer"/>: null when it has none
+        /// </summary>
+        internal static Serialization.LookaheadDocument SavedLookahead(object optimizer)
+        {
+            if (optimizer is not Abstractions.Optimizers.LearningRateOptimizer withLookahead || withLookahead.LookaheadSteps == 0) return null;
+
+            return new Serialization.LookaheadDocument { Steps = withLookahead.LookaheadSteps, Alpha = withLookahead.LookaheadAlpha };
+        }
+
+        /// <summary>
+        /// Restores saved Lookahead settings, if any
+        /// </summary>
+        internal static void RestoreLookahead(object optimizer, Serialization.LookaheadDocument lookahead) =>
+            RestoreLookahead(optimizer, lookahead?.Steps ?? 0, lookahead?.Alpha ?? Abstractions.Optimizers.LearningRateOptimizer.DefaultLookaheadAlpha);
+
+        internal static void RestoreLookahead(object optimizer, int steps, float alpha)
+        {
+            if (steps == 0 || optimizer is not Abstractions.Optimizers.LearningRateOptimizer withLookahead) return;
+
+            try
+            {
+                withLookahead.LookaheadSteps = steps;
+                withLookahead.LookaheadAlpha = alpha;
+            }
+            catch (Exception exception) when (exception is ArgumentOutOfRangeException or NotSupportedException)
+            {
+                throw new System.IO.InvalidDataException($"Invalid Lookahead settings: {exception.Message}", exception);
+            }
+        }
+
         public static Quad Normalize(Quad value, Quad minValue, Quad maxValue)
         {
             return (value - minValue) / (maxValue - minValue);
@@ -302,6 +333,18 @@ namespace ANN.Net.Utils
                 case OptimizerTypes.Nesterov:
                     return new Nesterov();
 
+                case OptimizerTypes.Adagrad:
+                    return new Adagrad();
+
+                case OptimizerTypes.Adadelta:
+                    return new Adadelta();
+
+                case OptimizerTypes.Lion:
+                    return new Lion();
+
+                case OptimizerTypes.Lamb:
+                    return new Lamb();
+
                 default:
                     throw new ArgumentException("Invalid optimizer type", nameof(type));
             }
@@ -337,6 +380,18 @@ namespace ANN.Net.Utils
 
                 case Nesterov _:
                     return OptimizerTypes.Nesterov;
+
+                case Adagrad _:
+                    return OptimizerTypes.Adagrad;
+
+                case Adadelta _:
+                    return OptimizerTypes.Adadelta;
+
+                case Lion _:
+                    return OptimizerTypes.Lion;
+
+                case Lamb _:
+                    return OptimizerTypes.Lamb;
 
                 default:
                     throw new ArgumentException("Invalid optimizer instance type", nameof(optimizer));

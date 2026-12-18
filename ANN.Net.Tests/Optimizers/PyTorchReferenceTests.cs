@@ -50,9 +50,14 @@ namespace ANN.Net.Tests.Optimizers
 
         /// <summary>
         /// Types without PyTorch weights yet, checked against their published rule in <see cref="OptimizerTests"/> only:
-        /// AdamW is Adam after the decoupled decay of torch.optim.AdamW
+        /// AdamW is Adam after the decoupled decay of torch.optim.AdamW. Adagrad and Adadelta follow the published update
+        /// of torch.optim.Adagrad and torch.optim.Adadelta, Lion and LAMB, which PyTorch does not ship, their papers;
+        /// <see cref="OptimizerRuleTests"/> also checks hand-computed steps of each
         /// </summary>
-        private static readonly OptimizerTypes[] WithoutReference = { OptimizerTypes.AdamW };
+        private static readonly OptimizerTypes[] WithoutReference =
+        {
+            OptimizerTypes.AdamW, OptimizerTypes.Adagrad, OptimizerTypes.Adadelta, OptimizerTypes.Lion, OptimizerTypes.Lamb
+        };
 
         public static TheoryData<OptimizerTypes> ReferencedOptimizers()
         {

@@ -93,13 +93,21 @@ namespace ANN.Net.Optimizers
     /// Mini-batch training on several threads. The batch is split into chunks of a fixed size; every chunk runs on a
     /// replica of the network that shares its weights, computing its samples one after the other. The weights do not
     /// change during the batch; afterwards every tensor is updated once with the mean gradient, summed in chunk order.
-    /// The result therefore does not depend on the number of threads
+    /// The result therefore does not depend on the number of threads. With <see cref="BatchOptions.AccumulateGradients"/>
+    /// the collectors keep the gradients of the batch and no update happens; the next batch without it updates every
+    /// tensor once with the mean gradient of all samples since the last update, as one batch of all of them would
     /// </summary>
     internal sealed class BatchTrainer<TReplica>
     {
         private readonly Func<ReplicaContext, TReplica> createReplica;
         private readonly List<(TReplica Replica, ReplicaContext Context)> replicas = new List<(TReplica, ReplicaContext)>();
         private readonly object padlock = new object();
+
+        // gradient accumulation: the samples whose gradients the collectors hold without an update yet, the replicas
+        // that hold them, and whether they are sums of a loss of whole batches (TrainOutputs) rather than means
+        private int pendingSamples;
+        private int pendingReplicas;
+        private bool pendingSums;
 
         public BatchTrainer(Func<ReplicaContext, TReplica> createReplica)
         {
@@ -112,10 +120,12 @@ namespace ANN.Net.Optimizers
             options = Validate(samples, options);
             lock (padlock)
             {
+                if (pendingSums) throw new InvalidOperationException("The accumulated gradients are sums of a batch loss; finish them with the same kind of step");
+
                 var used = Prepare(samples, options);
                 var losses = new Quad[samples];
                 Run(used, samples, options, (replica, i) => losses[i] = train(replica, i));
-                Apply(used, samples, options);
+                Complete(used, samples, options, sums: false);
 
                 Quad total = 0;
                 foreach (Quad loss in losses) total += loss;
@@ -134,6 +144,8 @@ namespace ANN.Net.Optimizers
             options = Validate(samples, options);
             lock (padlock)
             {
+                if (pendingSamples > 0 && !pendingSums) throw new InvalidOperationException("The accumulated gradients are means of samples; finish them with the same kind of step");
+
                 var used = Prepare(samples, options);
                 var outputs = new Quad[samples][];
                 Run(used, samples, options, (replica, i) => outputs[i] = (Quad[])propagate(replica, i).Clone());
@@ -154,7 +166,7 @@ namespace ANN.Net.Optimizers
                     propagate(replica, i);
                     backpropagate(replica, i, gradients[i]);
                 });
-                Apply(used, 1, options);
+                Complete(used, samples, options, sums: true);
                 return value;
             }
         }
@@ -172,7 +184,31 @@ namespace ANN.Net.Optimizers
         }
 
         /// <summary>
-        /// One replica per chunk, with nothing collected yet
+        /// The end of a batch: its per-layer work, and the update with the gradients of all samples since the last one,
+        /// unless the batch only accumulates its gradients
+        /// </summary>
+        private void Complete(List<(TReplica Replica, ReplicaContext Context)> used, int samples, BatchOptions options, bool sums)
+        {
+            int group = Math.Max(pendingReplicas, used.Count);
+            if (options.AccumulateGradients)
+            {
+                pendingSamples += samples;
+                pendingReplicas = group;
+                pendingSums = sums;
+                Finish(used);
+                return;
+            }
+
+            int divisor = sums ? 1 : pendingSamples + samples;
+            pendingSamples = 0;
+            pendingReplicas = 0;
+            pendingSums = false;
+            Apply(replicas.Take(group).ToList(), divisor, options);
+            Finish(used);
+        }
+
+        /// <summary>
+        /// One replica per chunk, with nothing collected yet except the gradients accumulated for the next update
         /// </summary>
         private List<(TReplica Replica, ReplicaContext Context)> Prepare(int samples, BatchOptions options)
         {
@@ -184,7 +220,7 @@ namespace ANN.Net.Optimizers
             }
 
             var used = replicas.Take(chunks).ToList();
-            foreach (var (_, context) in used)
+            foreach (var (_, context) in used.Skip(pendingReplicas))
             {
                 foreach (var link in context.Links) link.Collector.ClearCollected();
             }
@@ -206,7 +242,7 @@ namespace ANN.Net.Optimizers
 
         /// <summary>
         /// Updates every tensor once with the collected gradients, added up in chunk order and divided by
-        /// <paramref name="divisor"/>
+        /// <paramref name="divisor"/>, clipped as a whole
         /// </summary>
         private static void Apply(List<(TReplica Replica, ReplicaContext Context)> used, int divisor, BatchOptions options)
         {
@@ -231,7 +267,14 @@ namespace ANN.Net.Optimizers
                 var (master, _, values) = contexts[0].Links[k];
                 master.ApplyAverage(values(), contexts.Select(x => x.Links[k].Collector).ToList(), divisor, scale);
             }
+        }
 
+        /// <summary>
+        /// The per-layer work at the end of every batch, such as the running averages of batch normalization
+        /// </summary>
+        private static void Finish(List<(TReplica Replica, ReplicaContext Context)> used)
+        {
+            IReadOnlyList<ReplicaContext> contexts = used.Select(x => x.Context).ToList();
             foreach (var finish in contexts[0].Finishers) finish(contexts);
         }
     }

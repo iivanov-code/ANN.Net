@@ -135,6 +135,51 @@ namespace ANN.Net.Tests.Optimizers
         public void ConvolutionalNetwork_ResumesExactly(OptimizerTypes optimizer) =>
             AssertResumes(NetworkFactory.BuildConvolutional(Convolutional(optimizer)));
 
+        private static INetwork WithLookahead(INetwork network)
+        {
+            // 12 training steps before the save end 2 steps into the third cycle of 5
+            foreach (LearningRateOptimizer optimizer in ((IVectorNetwork)network).Optimizers) optimizer.LookaheadSteps = 5;
+            return network;
+        }
+
+        [Theory]
+        [InlineData(OptimizerTypes.Adam)]
+        [InlineData(OptimizerTypes.Momentum)]
+        [InlineData(OptimizerTypes.Lion)]
+        [InlineData(OptimizerTypes.Lamb)]
+        public void WithLookahead_EveryKindOfNetworkResumesExactly(OptimizerTypes optimizer)
+        {
+            AssertResumes(WithLookahead(NetworkFactory.BuildFFN(Settings(optimizer), Hidden(optimizer))));
+            AssertResumes(WithLookahead(NetworkFactory.BuildMatrixFFN(Settings(optimizer), Hidden(optimizer))));
+            AssertResumes(WithLookahead(NetworkFactory.BuildConvolutional(Convolutional(optimizer))));
+        }
+
+        [Fact]
+        public void WithLookahead_ToMatrixKeepsTheSlowWeights()
+        {
+            INetwork network = WithLookahead(NetworkFactory.BuildFFN(Settings(OptimizerTypes.Adadelta), Hidden(OptimizerTypes.Adadelta)));
+            SetLearningRate(network, 0.5f);
+            Train(network, 0, 7);
+
+            IMatrixNetwork matrix = NetworkFactory.ToMatrix(network);
+            Assert.All(matrix.Optimizers, x => Assert.Equal(5, x.LookaheadSteps));
+            Train(network, 7, 10);
+            Train(matrix, 7, 10);
+            Assert.Equal(Bits(network), Bits(matrix));
+        }
+
+        [Fact]
+        public void WithLookahead_PlainGradientDescentKeepsAnOptimizerPerSynapse()
+        {
+            // a layered network shares one plain optimizer per layer, which takes no Lookahead; a matrix network has
+            // its own arrays, and saved as a layered network it loads with one optimizer per synapse
+            INetwork shared = NetworkFactory.BuildFFN(Settings(OptimizerTypes.Normal), Hidden(OptimizerTypes.Normal));
+            Assert.Throws<NotSupportedException>(() => ((IVectorNetwork)shared).Optimizers.First().LookaheadSteps = 5);
+
+            INetwork matrix = WithLookahead(NetworkFactory.BuildMatrixFFN(Settings(OptimizerTypes.Normal), Hidden(OptimizerTypes.Normal)));
+            AssertResumes(matrix);
+        }
+
         [Fact]
         public void SharedWeights_ResumeExactly()
         {
@@ -188,9 +233,11 @@ namespace ANN.Net.Tests.Optimizers
                 array.Advance();
             }
 
-            if (optimizer is not IStatefulOptimizer stateful)
+            var stateful = (IStatefulOptimizer)optimizer;
+            if (type == OptimizerTypes.Normal)
             {
-                Assert.Equal(OptimizerTypes.Normal, type);
+                // plain gradient descent remembers nothing without Lookahead
+                Assert.Null(stateful.SaveState());
                 Assert.Null(array.SaveState());
                 return;
             }

@@ -9,7 +9,7 @@ namespace ANN.Net.Optimizers
     internal sealed class OptimizerState
     {
         /// <summary>
-        /// Number of the next step (1 before the first one) of Adam, AdamW, AdaMax, Nadam and AMSGrad; null otherwise
+        /// Number of the next step (1 before the first one) of Adam, AdamW, AdaMax, Nadam, AMSGrad and LAMB; null otherwise
         /// </summary>
         public uint? Step { get; set; }
 
@@ -28,6 +28,37 @@ namespace ANN.Net.Optimizers
         /// In quantization-aware training, the full-precision master copies the steps change; null otherwise
         /// </summary>
         public float[] Master { get; set; }
+
+        /// <summary>
+        /// With Lookahead, the steps taken in the current cycle (1 to LookaheadSteps - 1); null at the start of a cycle
+        /// and without Lookahead
+        /// </summary>
+        public int? LookaheadPosition { get; set; }
+
+        /// <summary>
+        /// With <see cref="LookaheadPosition"/>, the slow values of Lookahead: one for an optimizer of one value, one per
+        /// value for an array
+        /// </summary>
+        public float[] Slow { get; set; }
+
+        /// <summary>
+        /// The Lookahead position of a restored state, 0 when it has none, checked against the number of slow values
+        /// </summary>
+        public static int CheckedLookahead(OptimizerState state, int count)
+        {
+            if (state == null) return 0;
+            if (state.LookaheadPosition == null)
+            {
+                if (state.Slow != null) throw new InvalidDataException("Slow Lookahead values need a position");
+                return 0;
+            }
+
+            if (state.LookaheadPosition < 1) throw new InvalidDataException($"Invalid Lookahead position {state.LookaheadPosition}");
+            if ((state.Slow?.Length ?? 0) != count)
+                throw new InvalidDataException($"Lookahead keeps {count} slow values but the file holds {state.Slow?.Length ?? 0}");
+
+            return state.LookaheadPosition.Value;
+        }
 
         /// <summary>
         /// The values of a restored state, checked against what the optimizer keeps

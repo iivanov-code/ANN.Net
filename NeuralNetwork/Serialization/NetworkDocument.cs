@@ -195,6 +195,11 @@ namespace ANN.Net.Serialization
         public float? WeightDecay { get; set; }
 
         /// <summary>
+        /// Lookahead of the optimizer, when it has it
+        /// </summary>
+        public LookaheadDocument Lookahead { get; set; }
+
+        /// <summary>
         /// What the optimizer remembers between steps, when the file is a checkpoint
         /// </summary>
         public Optimizers.OptimizerState State { get; set; }
@@ -228,9 +233,24 @@ namespace ANN.Net.Serialization
         public float? WeightDecay { get; set; }
 
         /// <summary>
+        /// Lookahead of the optimizer, when it has it
+        /// </summary>
+        public LookaheadDocument Lookahead { get; set; }
+
+        /// <summary>
         /// What the optimizer remembers between steps, when the file is a checkpoint
         /// </summary>
         public Optimizers.OptimizerState State { get; set; }
+    }
+
+    /// <summary>
+    /// The Lookahead settings of an optimizer
+    /// </summary>
+    internal sealed class LookaheadDocument
+    {
+        public int Steps { get; set; }
+
+        public float Alpha { get; set; }
     }
 
     internal sealed class DropoutDocument

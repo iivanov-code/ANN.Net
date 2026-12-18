@@ -23,6 +23,7 @@ namespace ANN.Net.Optimizers
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
+            Quad previous = weight;
             weight = Decay(weight);
             m = (beta1 * m) + ((1 - beta1) * gradient);
             v = (beta2 * v) + ((1 - beta2) * gradient * gradient);
@@ -31,7 +32,7 @@ namespace ANN.Net.Optimizers
             Quad mHat = (beta1 * m / nextCorrection) + ((1 - beta1) * gradient / correction);
             Quad vHat = v / correction2.Of(t);
             t++;
-            return weight - (LearningRate * mHat / ((Quad)Sqrt(vHat) + Epsilon));
+            return LookAhead(previous, weight - (LearningRate * mHat / ((Quad)Sqrt(vHat) + Epsilon)));
         }
 
         /*
@@ -42,7 +43,7 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * m_hat / (sqrt(v_hat) + epsilon)
          */
 
-        public OptimizerState SaveState() => new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } };
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
@@ -50,6 +51,7 @@ namespace ANN.Net.Optimizers
             m = values[0];
             v = values[1];
             t = state.Step.Value;
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

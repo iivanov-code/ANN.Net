@@ -19,9 +19,10 @@ namespace ANN.Net.Optimizers
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
+            Quad previous = weight;
             weight = Decay(weight);
             gradSquared = (beta1 * gradSquared) + ((1 - beta1) * gradient * gradient);
-            return weight - (LearningRate * gradient / ((Quad)Sqrt(gradSquared) + Epsilon));
+            return LookAhead(previous, weight - (LearningRate * gradient / ((Quad)Sqrt(gradSquared) + Epsilon)));
         }
 
         /*
@@ -29,12 +30,13 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * g / (sqrt(grad_squared) + epsilon)
          */
 
-        public OptimizerState SaveState() => new OptimizerState { Values = new[] { (float)gradSquared } };
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Values = new[] { (float)gradSquared } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
             float[] values = OptimizerState.Checked(state, 1, false);
             gradSquared = values[0];
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

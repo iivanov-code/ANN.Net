@@ -31,8 +31,10 @@ namespace ANN.Net
     {
         public const string FileExtension = "annm";
 
-        // 2 adds the master weights of quantization-aware training to the optimizer state; 1 still loads
-        private const int Version = 2;
+        // 2 adds the master weights of quantization-aware training to the optimizer state, 3 the Lookahead settings and
+        // slow values; 1 and 2 still load, and a model without Lookahead is written as version 2
+        private const int Version = 3;
+        private const int VersionWithoutLookahead = 2;
         private static readonly byte[] Magic = Encoding.ASCII.GetBytes("ANNM");
 
         private const string TransformerKind = "Transformer";
@@ -123,8 +125,9 @@ namespace ANN.Net
             bool optimizerState = options?.OptimizerState ?? false;
 
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+            int version = tensors.Exists(x => x.Optimizer.LookaheadSteps > 0) ? Version : VersionWithoutLookahead;
             writer.Write(Magic);
-            writer.Write(Version);
+            writer.Write(version);
             writer.Write(optimizerState);
             writer.Write(header.Length);
             writer.Write(header);
@@ -136,6 +139,12 @@ namespace ANN.Net
                 writer.Write(MemoryMarshal.AsBytes(span));
                 writer.Write((float)optimizer.LearningRate);
                 writer.Write(optimizer.WeightDecay);
+                if (version >= 3)
+                {
+                    writer.Write(optimizer.LookaheadSteps);
+                    writer.Write(optimizer.LookaheadAlpha);
+                }
+
                 if (!optimizerState) continue;
 
                 OptimizerState state = optimizer.SaveState();
@@ -147,6 +156,10 @@ namespace ANN.Net
                 writer.Write(MemoryMarshal.AsBytes(state.Values.AsSpan()));
                 writer.Write((byte)state.Quantization);
                 if (state.Quantization != QuantizationFormat.None) writer.Write(MemoryMarshal.AsBytes(state.Master.AsSpan()));
+                if (version < 3) continue;
+
+                writer.Write(state.LookaheadPosition ?? 0);
+                if (state.LookaheadPosition > 0) writer.Write(MemoryMarshal.AsBytes(state.Slow.AsSpan()));
             }
         }
 
@@ -160,7 +173,7 @@ namespace ANN.Net
             {
                 Require(reader.ReadBytes(Magic.Length).AsSpan().SequenceEqual(Magic), "The file is not a model file");
                 int version = reader.ReadInt32();
-                Require(version is 1 or Version, $"Unsupported model file version {version}");
+                Require(version is >= 1 and <= Version, $"Unsupported model file version {version}");
                 bool optimizerState = reader.ReadBoolean();
                 int headerLength = reader.ReadInt32();
                 Require(headerLength > 0 && (!stream.CanSeek || headerLength <= stream.Length - stream.Position), "Invalid header length");
@@ -391,6 +404,13 @@ namespace ANN.Net
                 throw new InvalidDataException("Invalid weight decay", exception);
             }
 
+            if (version >= 3)
+            {
+                int lookaheadSteps = reader.ReadInt32();
+                float lookaheadAlpha = reader.ReadSingle();
+                Utils.NetworkUtils.RestoreLookahead(optimizer, lookaheadSteps, lookaheadAlpha);
+            }
+
             if (!optimizerState || !reader.ReadBoolean()) return;
 
             uint step = reader.ReadUInt32();
@@ -407,6 +427,18 @@ namespace ANN.Net
                 {
                     restored.Master = new float[values.Length];
                     reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(restored.Master.AsSpan()));
+                }
+            }
+
+            if (version >= 3)
+            {
+                int position = reader.ReadInt32();
+                Require(position >= 0, "Invalid Lookahead position");
+                if (position > 0)
+                {
+                    restored.LookaheadPosition = position;
+                    restored.Slow = new float[values.Length];
+                    reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(restored.Slow.AsSpan()));
                 }
             }
 

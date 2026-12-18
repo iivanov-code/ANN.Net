@@ -259,6 +259,7 @@ namespace ANN.Net
                         Optimizer = active.Optimizer?.GetOptimizerType() ?? OptimizerTypes.Normal,
                         LearningRate = active.Optimizer is LearningRateOptimizer optimizer ? optimizer.LearningRate : null,
                         WeightDecay = NetworkUtils.SavedWeightDecay(active.Optimizer),
+                        Lookahead = NetworkUtils.SavedLookahead(active.Optimizer),
                         State = SaveScope.StateOf(active.Optimizer),
                         Fixed = active.Optimizer == null ? true : null
                     };
@@ -268,6 +269,7 @@ namespace ANN.Net
                         synapseDocument.SharedWeight = SharedIndex(shared.SharedWeight, document, sharedIndexes);
                         synapseDocument.LearningRate = null;
                         synapseDocument.WeightDecay = null;
+                        synapseDocument.Lookahead = null;
                         synapseDocument.State = null;
                     }
 
@@ -324,6 +326,7 @@ namespace ANN.Net
                     Optimizer = weight.Optimizer.GetOptimizerType(),
                     LearningRate = weight.Optimizer is LearningRateOptimizer optimizer ? optimizer.LearningRate : null,
                     WeightDecay = NetworkUtils.SavedWeightDecay(weight.Optimizer),
+                    Lookahead = NetworkUtils.SavedLookahead(weight.Optimizer),
                     State = SaveScope.StateOf(weight.Optimizer)
                 });
             }
@@ -429,7 +432,7 @@ namespace ANN.Net
             SharedWeight[] sharedWeights = (document.SharedWeights ?? new List<SharedWeightDocument>())
                 .Select(x => x == null
                     ? throw new InvalidDataException("A shared weight is missing")
-                    : new SharedWeight(x.Weight, CreateOptimizer(x.Optimizer, x.LearningRate, x.WeightDecay, network.Optimizers, x.State)))
+                    : new SharedWeight(x.Weight, CreateOptimizer(x.Optimizer, x.LearningRate, x.WeightDecay, network.Optimizers, x.State, x.Lookahead)))
                 .ToArray();
 
             for (int i = 0; i < synapses.Length; i++)
@@ -537,17 +540,18 @@ namespace ANN.Net
 
         /// <summary>
         /// Plain gradient descent keeps no state, so synapses with the same learning rate and weight decay share one
-        /// optimizer
+        /// optimizer; with Lookahead every synapse keeps its slow value in an optimizer of its own
         /// </summary>
         private static IOptimizer OptimizerFor(SynapseDocument synapse, ICollection<LearningRateOptimizer> optimizers, Dictionary<(float, float?), IOptimizer> shared)
         {
-            if (synapse.Optimizer != OptimizerTypes.Normal) return CreateOptimizer(synapse.Optimizer, synapse.LearningRate, synapse.WeightDecay, optimizers, synapse.State);
+            if (synapse.Optimizer != OptimizerTypes.Normal || synapse.Lookahead != null)
+                return CreateOptimizer(synapse.Optimizer, synapse.LearningRate, synapse.WeightDecay, optimizers, synapse.State, synapse.Lookahead);
             if (synapse.State != null) throw new InvalidDataException("Plain gradient descent keeps no state");
 
             (float, float?) key = (synapse.LearningRate ?? 0, synapse.WeightDecay);
             if (!shared.TryGetValue(key, out IOptimizer optimizer))
             {
-                optimizer = CreateOptimizer(OptimizerTypes.Normal, synapse.LearningRate, synapse.WeightDecay, optimizers);
+                optimizer = CreateOptimizer(OptimizerTypes.Normal, synapse.LearningRate, synapse.WeightDecay, optimizers, shared: true);
                 shared.Add(key, optimizer);
             }
 
@@ -555,9 +559,10 @@ namespace ANN.Net
         }
 
         private static IOptimizer CreateOptimizer(OptimizerTypes type, float? learningRate, float? weightDecay, ICollection<LearningRateOptimizer> optimizers,
-                                                  Optimizers.OptimizerState state = null)
+                                                  Optimizers.OptimizerState state = null, LookaheadDocument lookahead = null, bool shared = false)
         {
-            IOptimizer optimizer = NetworkUtils.GetOptimizer(type);
+            IOptimizer optimizer = shared ? new Optimizers.SharedNormal() : NetworkUtils.GetOptimizer(type);
+            NetworkUtils.RestoreLookahead(optimizer, lookahead);
             SaveScope.Restore(optimizer, state);
             if (optimizer is LearningRateOptimizer learningRateOptimizer)
             {
