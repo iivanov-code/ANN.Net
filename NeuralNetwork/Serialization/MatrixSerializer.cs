@@ -93,6 +93,7 @@ namespace ANN.Net.Serialization
                             Optimizer = optimizer.Type,
                             LearningRate = optimizer.LearningRate,
                             WeightDecay = Utils.NetworkUtils.SavedWeightDecay(optimizer),
+                            Lookahead = Utils.NetworkUtils.SavedLookahead(optimizer),
                             State = SaveScope.OptimizerState ? optimizer.StateAt(bias ? j : (i * layer.Outputs) + j) : null
                         });
                     }

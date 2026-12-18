@@ -173,7 +173,7 @@ namespace ANN.Net.Tests.Optimizers
             Quad[][] sequence = Inputs(3, 3, 5);
             Assert.Equal(network.Propagate(sequence).SelectMany(x => x).Select(x => (float)x), loaded.Propagate(sequence).SelectMany(x => x).Select(x => (float)x));
 
-            BitConverter.GetBytes(3).CopyTo(bytes, position);
+            BitConverter.GetBytes(4).CopyTo(bytes, position);
             Assert.Throws<InvalidDataException>(() => ModelSerializer.LoadSequence(new MemoryStream(bytes)));
         }
 

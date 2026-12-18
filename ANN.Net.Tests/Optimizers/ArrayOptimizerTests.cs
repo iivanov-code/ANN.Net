@@ -18,7 +18,9 @@ namespace ANN.Net.Tests.Optimizers
         [MemberData(nameof(OptimizerTests.AllOptimizers), MemberType = typeof(OptimizerTests))]
         public void ArrayOptimizer_GivesBitForBitTheValuesOfOneOptimizerPerValue(OptimizerTypes type)
         {
-            const int count = 17;
+            // LAMB scales the step of a whole tensor by its trust ratio, so only a tensor of one value steps like the
+            // optimizer of one value; LambTests checks the ratio
+            int count = type == OptimizerTypes.Lamb ? 1 : 17;
             var random = new Random((int)type + 1);
             var array = new ArrayOptimizer(type, count) { LearningRate = 0.03f };
             IOptimizer[] scalars = Enumerable.Range(0, count).Select(_ => NetworkUtils.GetOptimizer(type)).ToArray();
@@ -45,6 +47,10 @@ namespace ANN.Net.Tests.Optimizers
         [InlineData(OptimizerTypes.RMSprop, 1)]
         [InlineData(OptimizerTypes.Adam, 2)]
         [InlineData(OptimizerTypes.AmsGrad, 3)]
+        [InlineData(OptimizerTypes.Adagrad, 1)]
+        [InlineData(OptimizerTypes.Adadelta, 2)]
+        [InlineData(OptimizerTypes.Lion, 1)]
+        [InlineData(OptimizerTypes.Lamb, 2)]
         public void ArrayOptimizer_KeepsOnlyTheStateOfItsRule(OptimizerTypes type, int state)
         {
             Assert.Equal(state, new ArrayOptimizer(type, 10).StatePerValue);

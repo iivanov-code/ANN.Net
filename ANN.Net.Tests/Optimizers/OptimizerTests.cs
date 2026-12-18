@@ -33,7 +33,7 @@ namespace ANN.Net.Tests.Optimizers
         /// </summary>
         private static Func<double, double, double> Reference(OptimizerTypes type, double lr)
         {
-            double m = 0, v = 0, maxV = 0;
+            double m = 0, v = 0, maxV = 0, u = 0;
             int t = 0;
             Func<double, double, double> adam = type == OptimizerTypes.AdamW ? Reference(OptimizerTypes.Adam, lr) : null;
 
@@ -81,6 +81,40 @@ namespace ANN.Net.Tests.Optimizers
                 {
                     v = (Rho * v) + ((1 - Rho) * g * g);
                     return w - (lr * g / (Math.Sqrt(v) + Epsilon));
+                },
+
+                // torch.optim.Adagrad(lr, lr_decay=0, initial_accumulator_value=0, eps=1e-10)
+                OptimizerTypes.Adagrad => (g, w) =>
+                {
+                    v += g * g;
+                    return w - (lr * g / (Math.Sqrt(v) + 1e-10));
+                },
+
+                // torch.optim.Adadelta(lr, rho=0.9, eps=1e-6)
+                OptimizerTypes.Adadelta => (g, w) =>
+                {
+                    v = (Rho * v) + ((1 - Rho) * g * g);
+                    double delta = Math.Sqrt(u + 1e-6) / Math.Sqrt(v + 1e-6) * g;
+                    u = (Rho * u) + ((1 - Rho) * delta * delta);
+                    return w - (lr * delta);
+                },
+
+                // Lion (Chen et al. 2023, Program 1) with betas (0.9, 0.99)
+                OptimizerTypes.Lion => (g, w) =>
+                {
+                    double update = Math.Sign((0.9 * m) + (0.1 * g));
+                    m = (0.99 * m) + (0.01 * g);
+                    return w - (lr * update);
+                },
+
+                // LAMB (You et al. 2020, Algorithm 2) with eps 1e-6; a layer of one value takes the trust ratio 1
+                OptimizerTypes.Lamb => (g, w) =>
+                {
+                    t++;
+                    m = (Beta1 * m) + ((1 - Beta1) * g);
+                    v = (Beta2 * v) + ((1 - Beta2) * g * g);
+                    double mHat = m / (1 - Math.Pow(Beta1, t)), vHat = v / (1 - Math.Pow(Beta2, t));
+                    return w - (lr * mHat / (Math.Sqrt(vHat) + 1e-6));
                 },
                 _ => throw new ArgumentException($"No reference for {type}", nameof(type))
             };
@@ -150,6 +184,8 @@ namespace ANN.Net.Tests.Optimizers
             OptimizerTypes.Momentum or OptimizerTypes.Nesterov => 0.01f,
             OptimizerTypes.RMSprop => 0.003f,
             OptimizerTypes.AdaMax => 0.01f,
+            OptimizerTypes.Adagrad => 0.05f,
+            OptimizerTypes.Adadelta => 1f,
             _ => 0.005f
         };
 
@@ -162,7 +198,15 @@ namespace ANN.Net.Tests.Optimizers
         [MemberData(nameof(AllOptimizers))]
         public void Optimizer_MinimizesAQuadratic(OptimizerTypes type)
         {
-            IOptimizer optimizer = Create(type, type == OptimizerTypes.Normal ? 0.1f : 0.05f);
+            // Adagrad's steps shrink with the sum of all squared gradients, and Adadelta takes the rate 1 of the paper
+            IOptimizer optimizer = Create(type, type switch
+            {
+                OptimizerTypes.Normal => 0.1f,
+                OptimizerTypes.Adagrad => 0.5f,
+                OptimizerTypes.Adadelta => 1f,
+                OptimizerTypes.Lion => 0.005f,
+                _ => 0.05f
+            });
             Quad w = -2;
 
             // f(w) = (w - 3)², f'(w) = 2(w - 3)
@@ -273,7 +317,9 @@ namespace ANN.Net.Tests.Optimizers
         [MemberData(nameof(AllOptimizers))]
         public void ConvolutionalNetwork_LearnsToClassifyBars(OptimizerTypes type)
         {
-            IConvolutionalNetwork network = ConvolutionalNetworkTests.BarClassifier(type, LearningRate(type));
+            // LAMB moves every tensor by the learning rate times its norm, so the small soft-max layer of this network
+            // grows into saturation at the rate of the other adaptive optimizers
+            IConvolutionalNetwork network = ConvolutionalNetworkTests.BarClassifier(type, type == OptimizerTypes.Lamb ? 0.001f : LearningRate(type));
             var random = new Random(4);
 
             for (int i = 0; i < 1200; i++)

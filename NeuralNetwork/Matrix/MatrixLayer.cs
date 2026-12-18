@@ -145,10 +145,12 @@ namespace ANN.Net.Matrix
             var layer = new MatrixLayer(previous.Count, previousBias != null, neurons.Count, activation, activate, weightType, biasType, optimizers);
             layer.WeightOptimizer.LearningRate = weightRate;
             layer.WeightOptimizer.WeightDecay = weightDecay;
+            CopyLookahead(weights[0].Optimizer, layer.WeightOptimizer);
             if (layer.BiasOptimizer != null)
             {
                 layer.BiasOptimizer.LearningRate = biasRate;
                 layer.BiasOptimizer.WeightDecay = biasDecay;
+                CopyLookahead((biases.Count > 0 ? biases : weights)[0].Optimizer, layer.BiasOptimizer);
             }
 
             var index = new Dictionary<INeuron, int>(ReferenceEqualityComparer.Instance);
@@ -193,9 +195,23 @@ namespace ANN.Net.Matrix
             float decay = DecayOf(synapses[0].Optimizer);
             if (synapses.Any(x => x.Optimizer.GetOptimizerType() != type || !RateOf(x.Optimizer).Equals(rate) || !DecayOf(x.Optimizer).Equals(decay)))
                 throw new NotSupportedException("Matrix networks need one optimizer type, learning rate and weight decay for the weights and one for the biases of a layer");
+            if (synapses.Any(x => !LookaheadOf(x.Optimizer).Equals(LookaheadOf(synapses[0].Optimizer))))
+                throw new NotSupportedException("Matrix networks need the same Lookahead settings for the weights and for the biases of a layer");
 
             return (type, rate, decay);
         }
+
+        private static void CopyLookahead(IOptimizer from, ArrayOptimizer to)
+        {
+            (int steps, float alpha) = LookaheadOf(from);
+            if (steps == 0) return;
+
+            to.LookaheadSteps = steps;
+            to.LookaheadAlpha = alpha;
+        }
+
+        private static (int Steps, float Alpha) LookaheadOf(IOptimizer optimizer) =>
+            optimizer is LearningRateOptimizer withLookahead && withLookahead.LookaheadSteps > 0 ? (withLookahead.LookaheadSteps, withLookahead.LookaheadAlpha) : (0, 0);
 
         private static float DecayOf(IOptimizer optimizer) => optimizer is LearningRateOptimizer withDecay ? withDecay.WeightDecay : 0;
 

@@ -9,6 +9,8 @@ namespace ANN.Net.Optimizers
     /// </summary>
     internal class AdaMax : Optimizer, IOptimizer, IStatefulOptimizer
     {
+        private LookaheadValue lookahead;
+
         private readonly BiasCorrection correction1;
 
         public AdaMax(float beta1 = 0.9F, float beta2 = 0.999F)
@@ -19,12 +21,13 @@ namespace ANN.Net.Optimizers
 
         public Quad Calculate(Quad gradient, Quad weight)
         {
+            Quad previous = weight;
             weight = Decay(weight);
             m = (beta1 * m) + ((1 - beta1) * gradient);
             Quad mHat = m / correction1.Of(t);
             v = Max(beta2 * v, Abs(gradient));
             t++;
-            return weight - (LearningRate * mHat / (v + Epsilon));
+            return lookahead.Step(this, previous, weight - (LearningRate * mHat / (v + Epsilon)));
         }
 
         /*
@@ -34,7 +37,7 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * m_hat / (v + epsilon)
          */
 
-        public OptimizerState SaveState() => new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } };
+        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } });
 
         public void RestoreState(OptimizerState state)
         {
@@ -42,6 +45,7 @@ namespace ANN.Net.Optimizers
             m = values[0];
             v = values[1];
             t = state.Step.Value;
+            lookahead.Restore(state);
         }
     }
 }

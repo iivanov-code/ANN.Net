@@ -2,7 +2,14 @@
 {
     public abstract class LearningRateOptimizer
     {
+        /// <summary>
+        /// Interpolation of <see cref="LookaheadAlpha"/> when it is not set, as in the Lookahead paper
+        /// </summary>
+        public const float DefaultLookaheadAlpha = 0.5f;
+
         private float weightDecay;
+        private int lookaheadSteps;
+        private float lookaheadAlpha = DefaultLookaheadAlpha;
 
         public Rate LearningRate { get; set; }
 
@@ -23,6 +30,47 @@
                 weightDecay = value;
             }
         }
+
+        /// <summary>
+        /// Lookahead (Zhang, Lucas, Hinton and Ba, 2019) on top of the optimizer: besides the fast values the optimizer
+        /// updates, it keeps a slow copy of them. After every <see cref="LookaheadSteps"/> steps the slow values move
+        /// <see cref="LookaheadAlpha"/> of the way to the fast ones and the fast values start again from there. 0 (the
+        /// default) turns it off; the paper suggests 5 (with an alpha of 0.5) to 10. It works with every optimizer type, and
+        /// the slow values are part of the optimizer state a checkpoint saves. Plain gradient descent in layered and graph
+        /// networks shares one optimizer per layer, which has no room for slow values, so it does not take Lookahead
+        /// </summary>
+        public int LookaheadSteps
+        {
+            get => lookaheadSteps;
+            set
+            {
+                if (value < 0) throw new System.ArgumentOutOfRangeException(nameof(value), value, "Must not be negative");
+                if (value > 0 && !CanLookAhead)
+                    throw new System.NotSupportedException("This optimizer is shared by many values and cannot keep slow values for Lookahead");
+
+                lookaheadSteps = value;
+            }
+        }
+
+        /// <summary>
+        /// How far the slow values of <see cref="LookaheadSteps"/> move toward the fast ones at every synchronization, in
+        /// (0, 1]; 0.5 by default (<see cref="DefaultLookaheadAlpha"/>). 1 makes Lookahead the optimizer alone
+        /// </summary>
+        public float LookaheadAlpha
+        {
+            get => lookaheadAlpha;
+            set
+            {
+                if (!(value > 0 && value <= 1)) throw new System.ArgumentOutOfRangeException(nameof(value), value, "Must be in (0, 1]");
+
+                lookaheadAlpha = value;
+            }
+        }
+
+        /// <summary>
+        /// Whether the optimizer can keep the slow values of Lookahead; false for an optimizer shared by many values
+        /// </summary>
+        protected virtual bool CanLookAhead => true;
 
         /// <summary>
         /// What every value is multiplied by before a step: 1 - learning rate × weight decay
