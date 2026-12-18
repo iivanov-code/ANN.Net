@@ -331,7 +331,7 @@ namespace ANN.Net.Abstractions.Settings
     /// Residual block of ResNet-18/34 ("basic block"): 3x3 convolution with <see cref="Stride"/>, batch normalization
     /// and activation, 3x3 convolution and batch normalization, added to the input and activated. When the stride or the
     /// number of channels changes, the input goes through a 1x1 convolution with batch normalization first. The
-    /// convolutions have no bias
+    /// convolutions have no bias. Residual blocks are 2-D; volumes take <see cref="ResidualBlock3DSettings"/>
     /// </summary>
     public class ResidualBlockSettings : ConvolutionalLayerSettings
     {
@@ -340,6 +340,13 @@ namespace ANN.Net.Abstractions.Settings
         public int Stride { get; set; } = 1;
 
         public ActivationTypes ActivationType { get; set; } = ActivationTypes.RELU;
+
+        /// <summary>
+        /// Above 0, a squeeze-and-excitation block with this reduction (see
+        /// <see cref="SqueezeExcitationLayerSettings.Reduction"/>, ReLU hidden layer) scales the channels of the main
+        /// branch after its second normalization, before the addition, as in SE-ResNet; 0 (the default) for none
+        /// </summary>
+        public int SqueezeExcitationReduction { get; set; }
     }
 
     /// <summary>
