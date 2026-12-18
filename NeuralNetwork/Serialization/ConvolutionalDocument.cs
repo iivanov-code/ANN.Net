@@ -52,7 +52,13 @@ namespace ANN.Net.Serialization
         Convolution3D = 12,
         Pooling3D = 13,
         TransposedConvolution3D = 14,
-        Upsampling3D = 15
+        Upsampling3D = 15,
+        GroupNormalization = 16,
+        LayerNormalization = 17,
+        SqueezeExcitation = 18,
+        SelfAttention = 19,
+        ConvolutionalBlockAttention = 20,
+        Residual3D = 21
     }
 
     internal sealed class ConvolutionalLayerDocument
@@ -156,6 +162,32 @@ namespace ANN.Net.Serialization
         public List<ConvolutionalLayerDocument> Main { get; set; }
 
         public List<ConvolutionalLayerDocument> Shortcut { get; set; }
+
+        // normalization, attention and squeeze-and-excitation blocks
+        /// <summary>
+        /// What a layer normalization normalizes over
+        /// </summary>
+        public LayerNormalizationMode? Normalization { get; set; }
+
+        /// <summary>
+        /// Reduction of the squeeze-and-excitation layer of a residual block
+        /// </summary>
+        public int? Reduction { get; set; }
+
+        /// <summary>
+        /// Attention heads of a self-attention layer
+        /// </summary>
+        public int? Heads { get; set; }
+
+        /// <summary>
+        /// Whether a self-attention layer adds its input
+        /// </summary>
+        public bool? Residual { get; set; }
+
+        /// <summary>
+        /// Further weight arrays of a layer with more than weights and biases, in the layer's order
+        /// </summary>
+        public List<ParametersDocument> Tensors { get; set; }
     }
 
     internal sealed class ParametersDocument

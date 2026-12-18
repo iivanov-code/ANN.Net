@@ -185,7 +185,7 @@ namespace ANN.Net.Tests.Convolutional
 
             settings.Layers[0] = new ResidualBlockSettings { Filters = 2 };
             exception = Assert.ThrowsAny<ArgumentException>(() => NetworkFactory.BuildConvolutional(settings));
-            Assert.Contains("3-D residual blocks are not supported", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("use ResidualBlock3DSettings for volumes", exception.Message, StringComparison.Ordinal);
 
             var upsampling = new ConvolutionalNetworkSettings { InputHeight = 4, InputWidth = 4, Layers = { new UpsamplingLayerSettings { Mode = UpsamplingMode.Trilinear } } };
             Assert.ThrowsAny<ArgumentException>(() => NetworkFactory.BuildConvolutional(upsampling));

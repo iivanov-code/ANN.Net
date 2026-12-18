@@ -93,7 +93,11 @@ namespace ANN.Net.Convolutional
                     case ResidualBlockSettings residual:
                         if (dense) throw new ArgumentException("Residual blocks must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new ResidualBlockLayer(shape, residual.Filters, residual.Stride, residual.ActivationType, mode,
-                                                       settings.OptimizerType, settings.InitializationType, Optimizers);
+                                                       settings.OptimizerType, settings.InitializationType, Optimizers, residual.SqueezeExcitationReduction);
+                        break;
+
+                    case ConvolutionalLayerSettings block when TryBuildBlock(block, shape, settings, dense, out IConvolutionalLayer built):
+                        layer = built;
                         break;
 
                     case TransposedConvolutionLayerSettings transposed:
@@ -216,6 +220,47 @@ namespace ANN.Net.Convolutional
             trainer ??= new BatchTrainer<ConvolutionalNetwork>(context => new ConvolutionalNetwork(this, context));
             return trainer.TrainOutputs(inputs.Count, options, (replica, i) => replica.Propagate(inputs[i]), loss,
                                         (replica, _, gradient) => replica.BackpropagateGradient(gradient));
+        }
+
+        /// <summary>
+        /// Group, instance and layer normalization, squeeze-and-excitation, attention and 3-D residual blocks; false for
+        /// other settings
+        /// </summary>
+        private bool TryBuildBlock(ConvolutionalLayerSettings block, Shape shape, ConvolutionalNetworkSettings settings, bool dense, out IConvolutionalLayer layer)
+        {
+            layer = null;
+            if (block is not (GroupNormalizationLayerSettings or InstanceNormalizationLayerSettings or LayerNormalizationLayerSettings or SqueezeExcitationLayerSettings
+                              or SelfAttentionLayerSettings or ConvolutionalBlockAttentionLayerSettings or ResidualBlock3DSettings))
+                return false;
+            if (dense)
+                throw new ArgumentException($"A {block.GetType().Name.Replace("Settings", string.Empty, StringComparison.Ordinal)} must come before dense layers (or follow a reshape layer)",
+                                            nameof(settings));
+
+            OptimizerTypes optimizer = settings.OptimizerType;
+            WeightInitType initialization = settings.InitializationType;
+            layer = block switch
+            {
+                GroupNormalizationLayerSettings normalization =>
+                    new GroupNormalizationLayer(shape, normalization.Groups, normalization.Epsilon, normalization.ActivationType, optimizer, Optimizers),
+                InstanceNormalizationLayerSettings normalization =>
+                    new GroupNormalizationLayer(shape, shape.Channels, normalization.Epsilon, normalization.ActivationType, optimizer, Optimizers),
+                LayerNormalizationLayerSettings normalization =>
+                    new LayerNormalizationLayer(shape, normalization.Mode, normalization.Epsilon, normalization.ActivationType, optimizer, Optimizers),
+                SqueezeExcitationLayerSettings excitation =>
+                    new SqueezeExcitationLayer(shape, SqueezeExcitationLayer.Hidden(shape.Channels, excitation.Reduction, excitation.HiddenChannels), excitation.ActivationType,
+                                               optimizer, initialization, Optimizers),
+                SelfAttentionLayerSettings attention =>
+                    new SelfAttentionLayer(shape, attention.Heads, attention.KeyChannels, attention.NormalizationGroups, attention.Residual, optimizer, initialization, Optimizers),
+                ConvolutionalBlockAttentionLayerSettings attention =>
+                    new ConvolutionalBlockAttentionLayer(shape, SqueezeExcitationLayer.Hidden(shape.Channels, attention.Reduction, attention.HiddenChannels), attention.KernelSize,
+                                                         optimizer, initialization, Optimizers),
+                ResidualBlock3DSettings residual =>
+                    new ResidualBlockLayer(shape, residual.Filters, new Triple(residual.StrideDepth, residual.StrideHeight, residual.StrideWidth), true, residual.ActivationType,
+                                           mode, optimizer, initialization, Optimizers, residual.SqueezeExcitationReduction),
+                _ => throw new ArgumentException($"Unknown layer {block.GetType().Name}", nameof(settings))
+            };
+
+            return true;
         }
 
         private static void RequireOneRow(Shape shape, ConvolutionalNetworkSettings settings)

@@ -182,12 +182,68 @@ namespace ANN.Net.Serialization
                 case ResidualBlockLayer residual:
                     return new ConvolutionalLayerDocument
                     {
-                        Type = ConvolutionalLayerType.Residual,
+                        Type = residual.IsThreeDimensional ? ConvolutionalLayerType.Residual3D : ConvolutionalLayerType.Residual,
                         Activation = residual.ActivationType,
                         Filters = residual.Filters,
-                        Stride = residual.Stride,
+                        Stride = residual.IsThreeDimensional ? null : residual.Stride,
+                        Strides = residual.IsThreeDimensional ? Axes(residual.Strides) : null,
+                        Reduction = residual.SqueezeExcitationReduction == 0 ? null : residual.SqueezeExcitationReduction,
                         Main = residual.Main.Select(ToDocument).ToList(),
                         Shortcut = residual.Shortcut.Select(ToDocument).ToList()
+                    };
+
+                case GroupNormalizationLayer normalization:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.GroupNormalization,
+                        Activation = normalization.ActivationType,
+                        Groups = normalization.Groups,
+                        Epsilon = normalization.Epsilon,
+                        Weights = ToDocument(normalization.Gamma),
+                        Biases = ToDocument(normalization.Beta)
+                    };
+
+                case LayerNormalizationLayer normalization:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.LayerNormalization,
+                        Activation = normalization.ActivationType,
+                        Normalization = normalization.Mode,
+                        Epsilon = normalization.Epsilon,
+                        Weights = ToDocument(normalization.Gamma),
+                        Biases = ToDocument(normalization.Beta)
+                    };
+
+                case SqueezeExcitationLayer excitation:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.SqueezeExcitation,
+                        Activation = excitation.ActivationType,
+                        NeuronsCount = excitation.HiddenChannels,
+                        Main = new List<ConvolutionalLayerDocument> { ToDocument(excitation.Reduce), ToDocument(excitation.Expand) }
+                    };
+
+                case SelfAttentionLayer attention:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.SelfAttention,
+                        Heads = attention.Heads,
+                        Filters = attention.KeyChannels,
+                        Groups = attention.Normalization?.Groups,
+                        Residual = attention.Residual,
+                        Main = attention.Inner.Select(ToDocument).ToList()
+                    };
+
+                case ConvolutionalBlockAttentionLayer attention:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = ConvolutionalLayerType.ConvolutionalBlockAttention,
+                        NeuronsCount = attention.HiddenChannels,
+                        Size = attention.KernelSize,
+                        Weights = ToDocument(attention.Weights1),
+                        Biases = ToDocument(attention.Biases1),
+                        Tensors = new List<ParametersDocument> { ToDocument(attention.Weights2), ToDocument(attention.Biases2) },
+                        Main = new List<ConvolutionalLayerDocument> { ToDocument(attention.Spatial) }
                     };
 
                 default:
@@ -415,7 +471,59 @@ namespace ANN.Net.Serialization
                     {
                         Filters = Required(layer.Filters, nameof(layer.Filters)),
                         Stride = Required(layer.Stride, nameof(layer.Stride)),
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation)),
+                        SqueezeExcitationReduction = layer.Reduction ?? 0
+                    };
+
+                case ConvolutionalLayerType.Residual3D:
+                {
+                    (int strideDepth, int strideHeight, int strideWidth) = Axes(layer.Strides, nameof(layer.Strides));
+                    return new ResidualBlock3DSettings
+                    {
+                        Filters = Required(layer.Filters, nameof(layer.Filters)),
+                        StrideDepth = strideDepth, StrideHeight = strideHeight, StrideWidth = strideWidth,
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation)),
+                        SqueezeExcitationReduction = layer.Reduction ?? 0
+                    };
+                }
+
+                case ConvolutionalLayerType.GroupNormalization:
+                    return new GroupNormalizationLayerSettings
+                    {
+                        Groups = Required(layer.Groups, nameof(layer.Groups)),
+                        Epsilon = Required(layer.Epsilon, nameof(layer.Epsilon)),
                         ActivationType = Required(layer.Activation, nameof(layer.Activation))
+                    };
+
+                case ConvolutionalLayerType.LayerNormalization:
+                    return new LayerNormalizationLayerSettings
+                    {
+                        Mode = Required(layer.Normalization, nameof(layer.Normalization)),
+                        Epsilon = Required(layer.Epsilon, nameof(layer.Epsilon)),
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation))
+                    };
+
+                case ConvolutionalLayerType.SqueezeExcitation:
+                    return new SqueezeExcitationLayerSettings
+                    {
+                        HiddenChannels = Required(layer.NeuronsCount, nameof(layer.NeuronsCount)),
+                        ActivationType = Required(layer.Activation, nameof(layer.Activation))
+                    };
+
+                case ConvolutionalLayerType.SelfAttention:
+                    return new SelfAttentionLayerSettings
+                    {
+                        Heads = Required(layer.Heads, nameof(layer.Heads)),
+                        KeyChannels = Required(layer.Filters, nameof(layer.Filters)),
+                        NormalizationGroups = layer.Groups ?? 0,
+                        Residual = layer.Residual ?? true
+                    };
+
+                case ConvolutionalLayerType.ConvolutionalBlockAttention:
+                    return new ConvolutionalBlockAttentionLayerSettings
+                    {
+                        HiddenChannels = Required(layer.NeuronsCount, nameof(layer.NeuronsCount)),
+                        KernelSize = Required(layer.Size, nameof(layer.Size))
                     };
 
                 default:
@@ -462,6 +570,33 @@ namespace ANN.Net.Serialization
                     dropout.RestoreSeed(document.Seed.Value);
                     break;
 
+                case GroupNormalizationLayer normalization:
+                    Restore(normalization.Gamma, document.Weights, path);
+                    Restore(normalization.Beta, document.Biases, path);
+                    break;
+
+                case LayerNormalizationLayer normalization:
+                    Restore(normalization.Gamma, document.Weights, path);
+                    Restore(normalization.Beta, document.Biases, path);
+                    break;
+
+                case SqueezeExcitationLayer excitation:
+                    RestoreInner(new IConvolutionalLayer[] { excitation.Reduce, excitation.Expand }, document, path);
+                    break;
+
+                case SelfAttentionLayer attention:
+                    RestoreInner(attention.Inner, document, path);
+                    break;
+
+                case ConvolutionalBlockAttentionLayer attention:
+                    if (document.Tensors?.Count != 2) throw new InvalidDataException($"Layer {path} needs the weights and biases of its second perceptron layer");
+                    Restore(attention.Weights1, document.Weights, path);
+                    Restore(attention.Biases1, document.Biases, path);
+                    Restore(attention.Weights2, document.Tensors[0], path);
+                    Restore(attention.Biases2, document.Tensors[1], path);
+                    RestoreInner(new IConvolutionalLayer[] { attention.Spatial }, document, path);
+                    break;
+
                 case ResidualBlockLayer residual:
                     if (document.Main?.Count != residual.Main.Count || (document.Shortcut?.Count ?? 0) != residual.Shortcut.Count)
                         throw new InvalidDataException($"Residual block {path} does not have the saved layers");
@@ -470,6 +605,15 @@ namespace ANN.Net.Serialization
                     for (int i = 0; i < residual.Shortcut.Count; i++) Restore(residual.Shortcut[i], document.Shortcut[i], $"{path}.shortcut{i}");
                     break;
             }
+        }
+
+        /// <summary>
+        /// The layers inside a block, saved in <see cref="ConvolutionalLayerDocument.Main"/>
+        /// </summary>
+        private static void RestoreInner(IReadOnlyList<IConvolutionalLayer> layers, ConvolutionalLayerDocument document, string path)
+        {
+            if (document.Main?.Count != layers.Count) throw new InvalidDataException($"Layer {path} does not have the saved inner layers");
+            for (int i = 0; i < layers.Count; i++) Restore(layers[i], document.Main[i], $"{path}.inner{i}");
         }
 
         private static void Restore(Quad[] values, float[] saved, string path)

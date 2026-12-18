@@ -16,7 +16,7 @@ namespace ANN.Net.Compact
     /// averages, and a batch normalization that directly follows a convolution without activation is folded into the
     /// convolution's weights and bias, so it disappears
     /// </summary>
-    internal sealed class CompactConvolutionalNetwork : ICompactNetwork
+    internal sealed partial class CompactConvolutionalNetwork : ICompactNetwork
     {
         private readonly IOperation[] operations;
         private readonly bool softMax;
@@ -86,32 +86,39 @@ namespace ANN.Net.Compact
             var operations = new IOperation[count];
             for (int i = 0; i < count; i++)
             {
-                byte kind = reader.ReadByte();
-                operations[i] = kind switch
-                {
-                    1 => Convolution.Read(reader, precision, general: false),
-                    2 => ScaleShift.Read(reader),
-                    3 => Pooling.Read(reader, general: false),
-                    4 => GlobalAverage.Read(reader),
-                    5 => Residual.Read(reader, precision, inputSize, depth),
-                    6 => Dense.Read(reader, precision),
-                    7 => TransposedConvolution.Read(reader, precision),
-                    8 => Convolution.Read(reader, precision, general: true),
-                    9 => Pooling.Read(reader, general: true),
-                    10 => Upsampling.Read(reader),
-                    11 => Convolution.ReadVolumetric(reader, precision),
-                    12 => TransposedConvolution.ReadVolumetric(reader, precision),
-                    13 => Pooling.ReadVolumetric(reader),
-                    14 => Upsampling.ReadVolumetric(reader),
-                    15 => GlobalAverage.ReadVolumetric(reader),
-                    _ => throw new InvalidDataException($"Unknown operation {kind}")
-                };
-
+                operations[i] = ReadOperation(reader, precision, inputSize, depth);
                 CompactIO.Require(operations[i].InputSize == inputSize, $"Operation {i} takes {operations[i].InputSize} values but gets {inputSize}");
                 inputSize = operations[i].OutputSize;
             }
 
             return operations;
+        }
+
+        /// <summary>
+        /// One operation, which <paramref name="inputSize"/> values go into
+        /// </summary>
+        private static IOperation ReadOperation(BinaryReader reader, WeightPrecision precision, int inputSize, int depth)
+        {
+            byte kind = reader.ReadByte();
+            return kind switch
+            {
+                1 => Convolution.Read(reader, precision, general: false),
+                2 => ScaleShift.Read(reader),
+                3 => Pooling.Read(reader, general: false),
+                4 => GlobalAverage.Read(reader),
+                5 => Residual.Read(reader, precision, inputSize, depth),
+                6 => Dense.Read(reader, precision),
+                7 => TransposedConvolution.Read(reader, precision),
+                8 => Convolution.Read(reader, precision, general: true),
+                9 => Pooling.Read(reader, general: true),
+                10 => Upsampling.Read(reader),
+                11 => Convolution.ReadVolumetric(reader, precision),
+                12 => TransposedConvolution.ReadVolumetric(reader, precision),
+                13 => Pooling.ReadVolumetric(reader),
+                14 => Upsampling.ReadVolumetric(reader),
+                15 => GlobalAverage.ReadVolumetric(reader),
+                _ => ReadBlock(kind, reader, precision, depth)
+            };
         }
 
         private static Shape ReadShape(BinaryReader reader)
@@ -279,6 +286,10 @@ namespace ANN.Net.Compact
 
                     case ResidualBlockLayer residual:
                         operations.Add(new Residual(Compile(residual.Main, options), Compile(residual.Shortcut, options), residual.ActivationType));
+                        break;
+
+                    case IConvolutionalLayer layer when CompileBlock(layer, options) is IOperation block:
+                        operations.Add(block);
                         break;
 
                     case DenseLayer dense:

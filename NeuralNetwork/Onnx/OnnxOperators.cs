@@ -73,7 +73,7 @@ namespace ANN.Net.Onnx
             "ThresholdedRelu", "Shrink", "Gelu", "Cast", "CastLike", "Identity", "Dropout", "Constant", "ConstantOfShape", "Shape", "Size", "Reshape",
             "Flatten", "Transpose", "Squeeze", "Unsqueeze", "Concat", "Split", "Slice", "Gather", "Expand", "Tile", "Pad", "Range",
             "MatMul", "Gemm", "Conv", "ConvTranspose", "MaxPool", "AveragePool", "GlobalAveragePool", "GlobalMaxPool", "BatchNormalization",
-            "InstanceNormalization", "LayerNormalization", "Softmax", "LogSoftmax", "ReduceMean", "ReduceSum", "ReduceMax", "ReduceMin",
+            "InstanceNormalization", "LayerNormalization", "GroupNormalization", "Softmax", "LogSoftmax", "ReduceMean", "ReduceSum", "ReduceMax", "ReduceMin",
             "ReduceProd", "ReduceSumSquare", "ReduceL1", "ReduceL2", "ReduceLogSumExp", "ArgMax", "ArgMin", "DequantizeLinear", "QuantizeLinear",
             "Resize", "Upsample", "LSTM", "GRU", "RNN", "If", "Loop", "Scan", "CumSum", "TopK", "GatherElements", "ScatterElements",
         };

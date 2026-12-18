@@ -9,10 +9,12 @@ namespace ANN.Net.Onnx
     /// ONNX graph of a convolutional network: the flat input is reshaped to [batch, channels, height, width] (or [batch,
     /// channels, depth, height, width] for 3-D layers), then
     /// Conv, ConvTranspose, BatchNormalization, MaxPool / AveragePool / GlobalAveragePool, Resize, residual Add, Reshape, Flatten
-    /// and MatMul + Add with their activations follow, and Softmax for soft-max outputs. Batch normalization uses its running averages, so the
+    /// and MatMul + Add with their activations follow, and Softmax for soft-max outputs. Group, instance and layer
+    /// normalization, squeeze-and-excitation and the attention layers become the operators of opset 13 that compute them
+    /// (see <see cref="EmitBlock"/>). Batch normalization uses its running averages, so the
     /// model computes what the network computes when it is not training
     /// </summary>
-    internal sealed class ConvolutionalOnnxBuilder
+    internal sealed partial class ConvolutionalOnnxBuilder
     {
         private readonly ConvolutionalNetwork network;
         private readonly OnnxExportOptions options;
@@ -179,7 +181,7 @@ namespace ANN.Net.Onnx
                     return graph.Node("GlobalAveragePool", new[] { value });
 
                 case ResidualBlockLayer residual:
-                    value = Spatial(value, layer.InputShape, Image, ref rank);
+                    value = Spatial(value, layer.InputShape, residual.IsThreeDimensional ? Volume : Image, ref rank);
                     string main = value, shortcut = value;
                     foreach (IConvolutionalLayer inner in residual.Main) main = Emit(inner, main, ref rank);
                     foreach (IConvolutionalLayer inner in residual.Shortcut) shortcut = Emit(inner, shortcut, ref rank);
@@ -198,7 +200,7 @@ namespace ANN.Net.Onnx
                     return OnnxActivations.Apply(graph, value, dense.ActivationType);
 
                 default:
-                    throw new NotSupportedException($"A {layer.GetType().Name} cannot be exported to ONNX");
+                    return EmitBlock(layer, value, ref rank) ?? throw new NotSupportedException($"A {layer.GetType().Name} cannot be exported to ONNX");
             }
         }
 

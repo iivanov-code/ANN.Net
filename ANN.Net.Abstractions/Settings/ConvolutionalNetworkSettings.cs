@@ -21,10 +21,11 @@ namespace ANN.Net.Abstractions.Settings
         /// <summary>
         /// Frames (or slices) of a volume. 1, the default, is an image, which 2-D layers take; volumes deeper than one
         /// frame need the 3-D layers (<see cref="Convolution3DLayerSettings"/>, <see cref="Pooling3DLayerSettings"/>,
-        /// <see cref="TransposedConvolution3DLayerSettings"/>, <see cref="Upsampling3DLayerSettings"/>) until they are
-        /// flattened, for example by <see cref="GlobalAveragePoolingLayerSettings"/> or a dense layer. Batch normalization,
-        /// dropout, global average pooling, reshape and dense layers work on both. 3-D layers also take an image as a
-        /// volume one frame deep
+        /// <see cref="TransposedConvolution3DLayerSettings"/>, <see cref="Upsampling3DLayerSettings"/>,
+        /// <see cref="ResidualBlock3DSettings"/>) until they are flattened, for example by
+        /// <see cref="GlobalAveragePoolingLayerSettings"/> or a dense layer. Batch, group, instance and layer normalization,
+        /// squeeze-and-excitation, self-attention, CBAM, dropout, global average pooling, reshape and dense layers work on
+        /// both. 3-D layers also take an image as a volume one frame deep
         /// </summary>
         public int InputDepth { get; set; } = 1;
 
@@ -331,7 +332,7 @@ namespace ANN.Net.Abstractions.Settings
     /// Residual block of ResNet-18/34 ("basic block"): 3x3 convolution with <see cref="Stride"/>, batch normalization
     /// and activation, 3x3 convolution and batch normalization, added to the input and activated. When the stride or the
     /// number of channels changes, the input goes through a 1x1 convolution with batch normalization first. The
-    /// convolutions have no bias
+    /// convolutions have no bias. Residual blocks are 2-D; volumes take <see cref="ResidualBlock3DSettings"/>
     /// </summary>
     public class ResidualBlockSettings : ConvolutionalLayerSettings
     {
@@ -340,6 +341,13 @@ namespace ANN.Net.Abstractions.Settings
         public int Stride { get; set; } = 1;
 
         public ActivationTypes ActivationType { get; set; } = ActivationTypes.RELU;
+
+        /// <summary>
+        /// Above 0, a squeeze-and-excitation block with this reduction (see
+        /// <see cref="SqueezeExcitationLayerSettings.Reduction"/>, ReLU hidden layer) scales the channels of the main
+        /// branch after its second normalization, before the addition, as in SE-ResNet; 0 (the default) for none
+        /// </summary>
+        public int SqueezeExcitationReduction { get; set; }
     }
 
     /// <summary>

@@ -14,7 +14,7 @@ namespace ANN.Net.Onnx
     /// <see cref="ResidualBlockLayer"/> computes. The network is built from settings, so it saves and loads like any
     /// other, and the weights are copied in afterwards
     /// </summary>
-    internal sealed class OnnxConvolutionalConverter
+    internal sealed partial class OnnxConvolutionalConverter
     {
         private const string Target = "a convolutional network";
 
@@ -186,6 +186,7 @@ namespace ANN.Net.Onnx
         private bool TryElementwise(OnnxNode node)
         {
             if (!OnnxElementwise.IsElementwise(node.OpType) || Enumerable.Range(1, Math.Max(0, node.Outputs.Count - 1)).Any(i => OnnxConversion.HasOutput(node, i))) return false;
+            if (ScalesNormalization(node)) return false;
 
             Tensor start = null;
             bool composed = false;
@@ -248,7 +249,7 @@ namespace ANN.Net.Onnx
 
         private Tensor Run(OnnxNode node, Tensor[] operands)
         {
-            Tensor x = node.OpType == "Add" ? operands[0] : Operand(node, 0);
+            Tensor x = node.OpType is "Add" or "Mul" ? operands[0] : Operand(node, 0);
             switch (node.OpType)
             {
                 case "Identity":
@@ -291,6 +292,14 @@ namespace ANN.Net.Onnx
                     return Dense(node, x);
                 case "Add":
                     return operands.Length == 1 ? AddBias(node, x) : Residual(node, operands);
+                case "Mul":
+                    return Multiply(node, x, operands);
+                case "InstanceNormalization":
+                    return InstanceNormalization(node, x);
+                case "LayerNormalization":
+                    return LayerNormalization(node, x);
+                case "GroupNormalization":
+                    return GroupNormalization(node, x);
                 case "Softmax":
                     return SoftMax(node, x);
                 case "LogSoftmax":
@@ -779,8 +788,9 @@ namespace ANN.Net.Onnx
                 return new Tensor(null, Layout.Spatial, target.Length);
             }
 
+            if (Unflattened(x, image, target.Length) is Tensor normalized) return normalized;
             if (image == shape && !DenseMode(x.Chain)) return new Tensor(x.Chain, Layout.Spatial, target.Length);
-            return Append(x, new ReshapeSpec(node.Name, shape, image), target.Length);
+            return Append(x, new ReshapeSpec(node.Name, shape, image) { InputRank = x.Rank }, target.Length);
         }
 
         /// <summary>
@@ -844,6 +854,9 @@ namespace ANN.Net.Onnx
             string name = node.Inputs.First(conversion.IsConstant);
             OnnxTensor bias = conversion.Constants[name];
             LayerSpec last = x.Chain?.Layer;
+            if (bias.IsFloat && last is IAffine { Activation: null } affine && x.Columns == null && OnlyReader(node.Inputs.First(i => i.Length > 0 && !conversion.IsConstant(i)))
+                && affine.Shifted(ConstantOperand(node, x)) is LayerSpec shifted)
+                return new Tensor(new Chain(x.Chain.Previous, shifted), x.Layout, x.Rank);
             if (!bias.IsFloat || last == null || last.Activation != null || x.Columns != null) throw Unsupported(node, "only a bias right after a layer with weights can be added");
 
             int channels = last.Output.Channels;
@@ -912,8 +925,8 @@ namespace ANN.Net.Onnx
         /// </summary>
         private Tensor Residual(OnnxNode node, Tensor[] operands)
         {
-            if (operands.Length != 2 || operands.Any(o => o.Layout != Layout.Spatial || o.Rank != 4))
-                throw Unsupported(node, "only the residual Add of two images is supported; 3-D residual blocks are not supported");
+            if (operands.Length != 2 || operands.Any(o => o.Layout != Layout.Spatial || o.Rank < 4) || operands[0].Rank != operands[1].Rank)
+                throw Unsupported(node, "only the residual Add of two images or two volumes is supported");
 
             List<Chain> left = Path(operands[0].Chain), right = Path(operands[1].Chain);
             int common = 0;
@@ -927,7 +940,7 @@ namespace ANN.Net.Onnx
                                  ?? ResidualSpec.Match(node.Name, input, second, first, out _)
                                  ?? throw Unsupported(node, $"the two branches are not a residual block of ANN.Net: {reason}");
             if (DenseMode(start)) throw Unsupported(node, "the residual block follows a fully connected layer without a Reshape to an image");
-            return new Tensor(new Chain(start, block), Layout.Spatial, 4);
+            return new Tensor(new Chain(start, block), Layout.Spatial, operands[0].Rank);
         }
 
         /// <summary>
@@ -1334,6 +1347,11 @@ namespace ANN.Net.Onnx
             {
             }
 
+            /// <summary>
+            /// The rank of the value before the reshape, batch included
+            /// </summary>
+            public int InputRank { get; init; }
+
             public override ConvolutionalLayerSettings Settings() => new ReshapeLayerSettings(Output.Channels, Output.Depth, Output.Height, Output.Width);
 
             public override void Load(IConvolutionalLayer layer)
@@ -1418,7 +1436,14 @@ namespace ANN.Net.Onnx
             {
             }
 
-            public int Stride { get; private init; }
+            public Triple Stride { get; private init; }
+
+            public bool ThreeDimensional { get; private init; }
+
+            /// <summary>
+            /// The squeeze-and-excitation layer at the end of the main branch, and its reduction; null without one
+            /// </summary>
+            public (SqueezeExcitationSpec Layer, int Reduction)? Excitation { get; private init; }
 
             public ActivationTypes Inner { get; private init; }
 
@@ -1432,14 +1457,27 @@ namespace ANN.Net.Onnx
             public static ResidualSpec Match(string node, Shape input, LayerSpec[] main, LayerSpec[] shortcut, out string reason)
             {
                 reason = null;
+                (SqueezeExcitationSpec Layer, int Reduction)? excitation = null;
+                if (main.Length > 0 && main[^1] is SqueezeExcitationSpec squeeze)
+                {
+                    int? reduction = squeeze.Reduction;
+                    if (reduction == null || squeeze.HiddenActivation != ActivationTypes.RELU)
+                        return Fail("the squeeze-and-excitation layer of a residual block has a ReLU hidden layer of channels / reduction neurons", ref reason);
+                    excitation = (squeeze, reduction.Value);
+                    main = main[..^1];
+                }
+
                 var units = new List<(ConvolutionSpec Convolution, NormalizationSpec Normalization)>();
                 if (!SplitUnits(main, units, out reason) || units.Count != 2) return Fail("the main branch must be two convolutions, each with batch normalization or a bias", ref reason);
 
                 (ConvolutionSpec firstConvolution, NormalizationSpec firstNormalization) = units[0];
                 (ConvolutionSpec secondConvolution, NormalizationSpec secondNormalization) = units[1];
-                int filters = firstConvolution.Output.Channels, stride = firstConvolution.Stride.Height;
-                if (!Is3x3(firstConvolution, stride) || !Is3x3(secondConvolution, 1) || secondConvolution.Output.Channels != filters)
-                    return Fail("the main branch must be 3x3 convolutions with padding 1, the second with stride 1", ref reason);
+                bool volume = firstConvolution.ThreeDimensional;
+                int filters = firstConvolution.Output.Channels;
+                Triple stride = volume ? firstConvolution.Stride3 : new Triple(1, firstConvolution.Stride.Height, firstConvolution.Stride.Height);
+                if (!Is3x3(firstConvolution, stride, volume) || !Is3x3(secondConvolution, 1, volume) || secondConvolution.Output.Channels != filters)
+                    return Fail(volume ? "the main branch must be 3x3x3 convolutions with padding 1, the second with stride 1"
+                                       : "the main branch must be 3x3 convolutions with padding 1, the second with stride 1", ref reason);
 
                 ActivationTypes? inner = firstNormalization != null ? firstNormalization.Activation : firstConvolution.Activation;
                 if ((firstNormalization != null && firstConvolution.Activation != null) || secondNormalization?.Activation != null || secondConvolution.Activation != null)
@@ -1447,15 +1485,19 @@ namespace ANN.Net.Onnx
 
                 var shortcutUnits = new List<(ConvolutionSpec Convolution, NormalizationSpec Normalization)>();
                 if (!SplitUnits(shortcut, shortcutUnits, out reason)) return null;
-                bool projects = stride != 1 || input.Channels != filters;
+                bool projects = !stride.All(v => v == 1) || input.Channels != filters;
                 if (shortcutUnits.Count != (projects ? 1 : 0))
                     return Fail(projects ? "a block that changes the stride or the channels needs a 1x1 convolution in its shortcut" : "a block that keeps its shape adds its input unchanged", ref reason);
 
                 if (projects)
                 {
                     (ConvolutionSpec projection, NormalizationSpec normalization) = shortcutUnits[0];
-                    if (projection.ThreeDimensional || projection.KernelHeight != 1 || projection.KernelWidth != 1 || projection.Stride != new Pair(stride, stride) || projection.Padding != new Pair(0, 0)
-                        || projection.Dilation != new Pair(1, 1) || projection.Groups != 1 || projection.Activation != null || normalization?.Activation != null)
+                    bool fits = volume
+                        ? projection.ThreeDimensional && projection.Kernel == new Triple(1, 1, 1) && projection.Stride3 == stride && projection.Padding3 == new Triple(0, 0, 0)
+                          && projection.Dilation3 == new Triple(1, 1, 1)
+                        : !projection.ThreeDimensional && projection.KernelHeight == 1 && projection.KernelWidth == 1 && projection.Stride == stride.Plane
+                          && projection.Padding == new Pair(0, 0) && projection.Dilation == new Pair(1, 1);
+                    if (!fits || projection.Groups != 1 || projection.Activation != null || normalization?.Activation != null)
                         return Fail("the shortcut must be a 1x1 convolution with the stride of the block and no activation", ref reason);
                 }
 
@@ -1468,7 +1510,10 @@ namespace ANN.Net.Onnx
                     converted[i] = (all[i].Convolution.Weights, normalization);
                 }
 
-                return new ResidualSpec(node, input, secondConvolution.Output) { Stride = stride, Inner = inner ?? ActivationTypes.Identity, Units = converted };
+                return new ResidualSpec(node, input, secondConvolution.Output)
+                {
+                    Stride = stride, ThreeDimensional = volume, Excitation = excitation, Inner = inner ?? ActivationTypes.Identity, Units = converted
+                };
             }
 
             private static ResidualSpec Fail(string message, ref string reason)
@@ -1477,9 +1522,11 @@ namespace ANN.Net.Onnx
                 return null;
             }
 
-            private static bool Is3x3(ConvolutionSpec convolution, int stride) =>
-                convolution.KernelHeight == 3 && convolution.KernelWidth == 3 && convolution.Stride == new Pair(stride, stride) && convolution.Padding == new Pair(1, 1)
-                && convolution.Dilation == new Pair(1, 1) && convolution.Groups == 1 && !convolution.OneDimensional && !convolution.ThreeDimensional;
+            private static bool Is3x3(ConvolutionSpec convolution, Triple stride, bool volume) => volume
+                ? convolution.ThreeDimensional && convolution.Kernel == new Triple(3, 3, 3) && convolution.Stride3 == stride && convolution.Padding3 == new Triple(1, 1, 1)
+                  && convolution.Dilation3 == new Triple(1, 1, 1) && convolution.Groups == 1
+                : convolution.KernelHeight == 3 && convolution.KernelWidth == 3 && stride.IsSquare && convolution.Stride == stride.Plane && convolution.Padding == new Pair(1, 1)
+                  && convolution.Dilation == new Pair(1, 1) && convolution.Groups == 1 && !convolution.OneDimensional && !convolution.ThreeDimensional;
 
             /// <summary>
             /// Splits a branch into convolutions, each followed by batch normalization or not
@@ -1535,12 +1582,19 @@ namespace ANN.Net.Onnx
                                                   + $"normalization, so the sum must be followed by {Inner} as well, not {ActivationType}");
             }
 
-            public override ConvolutionalLayerSettings Settings() => new ResidualBlockSettings { Filters = Output.Channels, Stride = Stride, ActivationType = Inner };
+            public override ConvolutionalLayerSettings Settings() => ThreeDimensional
+                ? new ResidualBlock3DSettings
+                {
+                    Filters = Output.Channels, StrideDepth = Stride.Depth, StrideHeight = Stride.Height, StrideWidth = Stride.Width, ActivationType = Inner,
+                    SqueezeExcitationReduction = Excitation?.Reduction ?? 0
+                }
+                : new ResidualBlockSettings { Filters = Output.Channels, Stride = Stride.Height, ActivationType = Inner, SqueezeExcitationReduction = Excitation?.Reduction ?? 0 };
 
             public override void Load(IConvolutionalLayer layer)
             {
                 var block = (ResidualBlockLayer)layer;
-                IConvolutionalLayer[] layers = block.Main.Concat(block.Shortcut).ToArray();
+                if (Excitation is var (excitation, _)) excitation.Load(block.Main[^1]);
+                IConvolutionalLayer[] layers = block.Main.Where(x => x is not SqueezeExcitationLayer).Concat(block.Shortcut).ToArray();
                 if (layers.Length != 2 * Units.Length) throw new InvalidOperationException("The residual block has other layers than expected");
                 for (int i = 0; i < Units.Length; i++)
                 {
