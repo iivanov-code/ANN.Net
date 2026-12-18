@@ -19,7 +19,6 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public new const float Epsilon = 1e-6f;
 
-        private LookaheadValue lookahead;
         private readonly BiasCorrection correction1, correction2;
 
         public Lamb()
@@ -37,7 +36,7 @@ namespace ANN.Net.Optimizers
             Quad vHat = v / correction2.Of(t);
             t++;
             Quad step = Direction(mHat, vHat, weight, WeightDecay);
-            return lookahead.Step(this, weight, weight - (LearningRate * step));
+            return LookAhead(weight, weight - (LearningRate * step));
         }
 
         /// <summary>
@@ -53,7 +52,7 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * trust_ratio * r, trust_ratio = ||w|| / ||r|| over the layer (1 for one value)
          */
 
-        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } });
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
@@ -61,7 +60,7 @@ namespace ANN.Net.Optimizers
             m = values[0];
             v = values[1];
             t = state.Step.Value;
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

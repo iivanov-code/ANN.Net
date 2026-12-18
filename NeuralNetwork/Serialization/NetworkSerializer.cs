@@ -551,8 +551,7 @@ namespace ANN.Net
             (float, float?) key = (synapse.LearningRate ?? 0, synapse.WeightDecay);
             if (!shared.TryGetValue(key, out IOptimizer optimizer))
             {
-                optimizer = CreateOptimizer(OptimizerTypes.Normal, synapse.LearningRate, synapse.WeightDecay, optimizers);
-                ((Optimizers.Normal)optimizer).Shared = true;
+                optimizer = CreateOptimizer(OptimizerTypes.Normal, synapse.LearningRate, synapse.WeightDecay, optimizers, shared: true);
                 shared.Add(key, optimizer);
             }
 
@@ -560,9 +559,9 @@ namespace ANN.Net
         }
 
         private static IOptimizer CreateOptimizer(OptimizerTypes type, float? learningRate, float? weightDecay, ICollection<LearningRateOptimizer> optimizers,
-                                                  Optimizers.OptimizerState state = null, LookaheadDocument lookahead = null)
+                                                  Optimizers.OptimizerState state = null, LookaheadDocument lookahead = null, bool shared = false)
         {
-            IOptimizer optimizer = NetworkUtils.GetOptimizer(type);
+            IOptimizer optimizer = shared ? new Optimizers.SharedNormal() : NetworkUtils.GetOptimizer(type);
             NetworkUtils.RestoreLookahead(optimizer, lookahead);
             SaveScope.Restore(optimizer, state);
             if (optimizer is LearningRateOptimizer learningRateOptimizer)

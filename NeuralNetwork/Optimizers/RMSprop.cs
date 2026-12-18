@@ -9,8 +9,6 @@ namespace ANN.Net.Optimizers
     /// </summary>
     internal class RMSprop : Optimizer, IOptimizer, IStatefulOptimizer
     {
-        private LookaheadValue lookahead;
-
         private Quad gradSquared = 0;
 
         /// <param name="beta1">Decay of the moving average (rho)</param>
@@ -24,7 +22,7 @@ namespace ANN.Net.Optimizers
             Quad previous = weight;
             weight = Decay(weight);
             gradSquared = (beta1 * gradSquared) + ((1 - beta1) * gradient * gradient);
-            return lookahead.Step(this, previous, weight - (LearningRate * gradient / ((Quad)Sqrt(gradSquared) + Epsilon)));
+            return LookAhead(previous, weight - (LearningRate * gradient / ((Quad)Sqrt(gradSquared) + Epsilon)));
         }
 
         /*
@@ -32,13 +30,13 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * g / (sqrt(grad_squared) + epsilon)
          */
 
-        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Values = new[] { (float)gradSquared } });
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Values = new[] { (float)gradSquared } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
             float[] values = OptimizerState.Checked(state, 1, false);
             gradSquared = values[0];
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

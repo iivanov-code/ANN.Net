@@ -31,7 +31,8 @@ namespace ANN.Net.Optimizers
         private bool received;
         private uint t = 1;
 
-        // Lookahead: the slow values, and the steps taken in the current cycle (see LookaheadValue)
+        // Lookahead: the slow values, and the steps taken in the current cycle, as LearningRateOptimizer.LookAhead
+        // keeps them for one value
         private Quad[] slow;
         private int lookaheadPosition;
 
@@ -362,7 +363,7 @@ namespace ANN.Net.Optimizers
             float alpha = LookaheadAlpha;
             for (int i = 0; i < values.Length; i++)
             {
-                Quad synchronized = LookaheadValue.Interpolate(slow[start + i], values[i], alpha);
+                Quad synchronized = LookaheadInterpolation(slow[start + i], values[i], alpha);
                 slow[start + i] = synchronized;
                 values[i] = synchronized;
             }
@@ -548,7 +549,7 @@ namespace ANN.Net.Optimizers
             Quad updated = Rule(index, gradient, Decay(weight));
             if (!CycleEnds) return updated;
 
-            slow[index] = LookaheadValue.Interpolate(slow[index], updated, LookaheadAlpha);
+            slow[index] = LookaheadInterpolation(slow[index], updated, LookaheadAlpha);
             return slow[index];
         }
 

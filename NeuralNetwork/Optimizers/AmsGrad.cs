@@ -11,8 +11,6 @@ namespace ANN.Net.Optimizers
     /// </summary>
     internal sealed class AmsGrad : Optimizer, IOptimizer, IStatefulOptimizer
     {
-        private LookaheadValue lookahead;
-
         private Quad vHat = 0;
 
         private readonly BiasCorrection correction1, correction2;
@@ -34,7 +32,7 @@ namespace ANN.Net.Optimizers
             Quad mCorrected = m / correction1.Of(t);
             Quad vCorrected = vHat / correction2.Of(t);
             t++;
-            return lookahead.Step(this, previous, weight - (LearningRate * mCorrected / ((Quad)Sqrt(vCorrected) + Epsilon)));
+            return LookAhead(previous, weight - (LearningRate * mCorrected / ((Quad)Sqrt(vCorrected) + Epsilon)));
         }
 
         /* m = beta_1 * m + (1 - beta_1) * g
@@ -43,7 +41,7 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * (m / (1 - beta_1^t)) / (sqrt(v_hat / (1 - beta_2^t)) + epsilon)
          */
 
-        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v, (float)vHat } });
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v, (float)vHat } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
@@ -52,7 +50,7 @@ namespace ANN.Net.Optimizers
             v = values[1];
             vHat = values[2];
             t = state.Step.Value;
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

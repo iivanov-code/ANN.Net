@@ -21,7 +21,6 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public const float Beta2 = 0.99f;
 
-        private LookaheadValue lookahead;
         private Quad m;
 
         public Quad Calculate(Quad gradient, Quad weight)
@@ -30,7 +29,7 @@ namespace ANN.Net.Optimizers
             weight = Decay(weight);
             Quad direction = Sign((Beta1 * m) + ((1 - Beta1) * gradient));
             m = (Beta2 * m) + ((1 - Beta2) * gradient);
-            return lookahead.Step(this, previous, weight - (LearningRate * direction));
+            return LookAhead(previous, weight - (LearningRate * direction));
         }
 
         /*
@@ -44,13 +43,13 @@ namespace ANN.Net.Optimizers
         /// </summary>
         internal static Quad Sign(Quad value) => value > 0 ? 1 : value < 0 ? -1 : value * 0;
 
-        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Values = new[] { (float)m } });
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Values = new[] { (float)m } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
             float[] values = OptimizerState.Checked(state, 1, false);
             m = values[0];
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

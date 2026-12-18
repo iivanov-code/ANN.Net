@@ -323,7 +323,7 @@ namespace ANN.Net
         {
             if (type != OptimizerTypes.Normal) return null;
 
-            var optimizer = new Normal { Shared = true };
+            var optimizer = new SharedNormal();
             optimizers.Add(optimizer);
             return optimizer;
         }

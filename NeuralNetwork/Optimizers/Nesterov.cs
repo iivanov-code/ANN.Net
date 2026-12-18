@@ -9,8 +9,6 @@ namespace ANN.Net.Optimizers
     /// </summary>
     internal class Nesterov : LearningRateOptimizer, IOptimizer, IStatefulOptimizer
     {
-        private LookaheadValue lookahead;
-
         private readonly Quad beta = 0.9f;
         private Quad v = 0;
 
@@ -19,7 +17,7 @@ namespace ANN.Net.Optimizers
             Quad previous = weight;
             weight = Decay(weight);
             v = (beta * v) + gradient;
-            return lookahead.Step(this, previous, weight - (LearningRate * (gradient + (beta * v))));
+            return LookAhead(previous, weight - (LearningRate * (gradient + (beta * v))));
         }
 
         /*
@@ -27,13 +25,13 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * (g + beta * v)
          */
 
-        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Values = new[] { (float)v } });
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Values = new[] { (float)v } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
             float[] values = OptimizerState.Checked(state, 1, false);
             v = values[0];
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

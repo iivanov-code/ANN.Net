@@ -21,7 +21,6 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public const float Epsilon = 1e-6f;
 
-        private LookaheadValue lookahead;
         private Quad squares, deltas;
 
         public Quad Calculate(Quad gradient, Quad weight)
@@ -31,7 +30,7 @@ namespace ANN.Net.Optimizers
             squares = (Rho * squares) + ((1 - Rho) * gradient * gradient);
             Quad delta = (Quad)Sqrt(deltas + Epsilon) / (Quad)Sqrt(squares + Epsilon) * gradient;
             deltas = (Rho * deltas) + ((1 - Rho) * delta * delta);
-            return lookahead.Step(this, previous, weight - (LearningRate * delta));
+            return LookAhead(previous, weight - (LearningRate * delta));
         }
 
         /*
@@ -41,14 +40,14 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * delta
          */
 
-        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Values = new[] { (float)squares, (float)deltas } });
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Values = new[] { (float)squares, (float)deltas } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
             float[] values = OptimizerState.Checked(state, 2, false);
             squares = values[0];
             deltas = values[1];
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

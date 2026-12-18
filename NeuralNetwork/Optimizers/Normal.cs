@@ -7,33 +7,33 @@ namespace ANN.Net.Optimizers
     [Serializable]
     internal class Normal : LearningRateOptimizer, IOptimizer, IStatefulOptimizer
     {
-        private LookaheadValue lookahead;
-
-        /// <summary>
-        /// Whether the optimizer updates every synapse of a layer, which leaves no room for the slow values of Lookahead
-        /// </summary>
-        internal bool Shared { get; set; }
-
-        protected override bool CanLookAhead => !Shared;
-
         public Quad Calculate(Quad gradient, Quad weight)
         {
             Quad previous = weight;
             weight = Decay(weight);
             Quad delta = gradient * LearningRate;
             weight -= delta;
-            return lookahead.Step(this, previous, weight);
+            return LookAhead(previous, weight);
         }
 
         /// <summary>
         /// Plain gradient descent remembers nothing; with Lookahead under way, its slow value
         /// </summary>
-        public OptimizerState SaveState() => lookahead.AddTo(null);
+        public OptimizerState SaveState() => Lookahead.AddTo(null, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
             OptimizerState.Checked(state, 0, false);
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
+    }
+
+    /// <summary>
+    /// Plain gradient descent shared by every synapse of a layer, which leaves no room for the slow values of Lookahead
+    /// </summary>
+    [Serializable]
+    internal sealed class SharedNormal : Normal
+    {
+        protected override bool CanLookAhead => false;
     }
 }

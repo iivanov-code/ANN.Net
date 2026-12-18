@@ -9,8 +9,6 @@ namespace ANN.Net.Optimizers
     /// </summary>
     internal class Adam : Optimizer, IOptimizer, IStatefulOptimizer
     {
-        private LookaheadValue lookahead;
-
         private readonly BiasCorrection correction1, correction2;
 
         public Adam(float beta1 = 0.9F, float beta2 = 0.999F)
@@ -29,7 +27,7 @@ namespace ANN.Net.Optimizers
             Quad mHat = m / correction1.Of(t);
             Quad vHat = v / correction2.Of(t);
             t++;
-            return lookahead.Step(this, previous, weight - (LearningRate * mHat / ((Quad)Sqrt(vHat) + Epsilon)));
+            return LookAhead(previous, weight - (LearningRate * mHat / ((Quad)Sqrt(vHat) + Epsilon)));
         }
 
         /*
@@ -40,7 +38,7 @@ namespace ANN.Net.Optimizers
          * w = w - step_size * m_hat / (sqrt(v_hat) + epsilon)
          */
 
-        public OptimizerState SaveState() => lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } });
+        public OptimizerState SaveState() => Lookahead.AddTo(new OptimizerState { Step = t, Values = new[] { (float)m, (float)v } }, LookaheadPosition, LookaheadSlowValue);
 
         public void RestoreState(OptimizerState state)
         {
@@ -48,7 +46,7 @@ namespace ANN.Net.Optimizers
             m = values[0];
             v = values[1];
             t = state.Step.Value;
-            lookahead.Restore(state);
+            (LookaheadPosition, LookaheadSlowValue) = Lookahead.Restored(state);
         }
     }
 }

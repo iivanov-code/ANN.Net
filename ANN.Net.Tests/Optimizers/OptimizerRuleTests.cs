@@ -277,7 +277,7 @@ namespace ANN.Net.Tests.Optimizers
             Assert.Equal(LearningRateOptimizer.DefaultLookaheadAlpha, optimizer.LookaheadAlpha);
 
             // the plain gradient descent a layer shares has no room for a slow value per synapse
-            var shared = new Normal { Shared = true };
+            var shared = new SharedNormal();
             Assert.Throws<NotSupportedException>(() => shared.LookaheadSteps = 5);
 
             // slow values need a position and the other way round
