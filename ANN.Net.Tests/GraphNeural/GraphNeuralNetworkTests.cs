@@ -73,7 +73,12 @@ namespace ANN.Net.Tests.GraphNeural
         public void ConvolutionLayer_WeighsByTheSymmetricNormalizationWithSelfLoops()
         {
             // the path 0 - 1 - 2: with self-loops the degrees are 2, 3 and 2, and node i receives xⱼ / sqrt(dᵢ dⱼ)
-            var layer = new GraphConvolutionLayer(1, 1, OptimizerTypes.Normal, WeightInitType.Xavier, new List<LearningRateOptimizer>());
+            GraphConvolutionLayer layer;
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(3))
+            {
+                layer = new GraphConvolutionLayer(1, 1, OptimizerTypes.Normal, WeightInitType.Xavier, new List<LearningRateOptimizer>());
+            }
+
             GraphStructure path = GraphStructure.Build(new GraphData(new Quad[3][] { new Quad[1], new Quad[1], new Quad[1] }, new[] { (0, 1), (1, 2) }), 1);
             Quad[] Response(int node)
             {
