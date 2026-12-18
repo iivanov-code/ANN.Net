@@ -31,6 +31,16 @@ namespace ANN.Net.Serialization
         public LanguageModelSettings LanguageModel { get; set; }
 
         /// <summary>
+        /// A generative adversarial network with its generator and discriminator
+        /// </summary>
+        public GanDocument Gan { get; set; }
+
+        /// <summary>
+        /// A diffusion model with its denoiser
+        /// </summary>
+        public DiffusionDocument Diffusion { get; set; }
+
+        /// <summary>
         /// The merges a tokenizer learned, in order, as pairs of token ids
         /// </summary>
         public List<int[]> Merges { get; set; }

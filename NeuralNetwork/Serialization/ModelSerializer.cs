@@ -27,7 +27,7 @@ namespace ANN.Net
     /// followed by every trainable array in binary form with its learning rate, weight decay and, with
     /// <see cref="SaveOptions.OptimizerState"/>, what its optimizer remembers
     /// </summary>
-    public static class ModelSerializer
+    public static partial class ModelSerializer
     {
         public const string FileExtension = "annm";
 
@@ -251,6 +251,12 @@ namespace ANN.Net
                         Embeddings = languageModel.Embeddings == null ? null : Describe(languageModel.Embeddings, tensors)
                     };
 
+                case Generative.GenerativeAdversarialNetwork gan:
+                    return DescribeGan(gan);
+
+                case Generative.DiffusionModel diffusion:
+                    return DescribeDiffusion(diffusion);
+
                 default:
                     throw new NotSupportedException($"Saving a {model.GetType().Name} is not supported");
             }
@@ -349,6 +355,12 @@ namespace ANN.Net
                         var model = new LanguageModel(Required(document.LanguageModel, "language model settings"), tokens, network, embeddings);
                         model.RestoreRandom(Resume(document.Random));
                         return model;
+
+                    case GanKind:
+                        return BuildGan(document);
+
+                    case DiffusionKind:
+                        return BuildDiffusion(document);
 
                     default:
                         throw new InvalidDataException($"Unknown model kind {document.Kind}");
