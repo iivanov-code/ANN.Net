@@ -687,7 +687,10 @@ Quad loss = cnn.Backpropagate(oneHotTarget);       // trains on that image
   (the default) they use the statistics of the current image and update running averages; set it to false for
   inference, which then uses the running averages, as an ONNX export does.
 - **Residual blocks** are the basic blocks of ResNet-18/34: two 3×3 convolutions with batch normalization, added to
-  the input (through a 1×1 convolution when the stride or the channels change).
+  the input (through a 1×1 convolution when the stride or the channels change). `SqueezeExcitationReduction` adds a
+  squeeze-and-excitation layer before the sum (SE-ResNet); `ResidualBlock3DSettings` is the same block on volumes.
+- **Group, instance and layer normalization**, **squeeze-and-excitation**, **self-attention** and **CBAM** layers
+  are described [below](#normalization-squeeze-and-excitation-and-attention).
 - **Global average pooling** averages every channel; convolutions can be built without bias (`UseBias = false`)
   and pooling can be padded (`Padding`).
 
@@ -723,6 +726,72 @@ saved and loaded like the other networks (`Save`, `ANNetwork.Load`, `NetworkSeri
 (`OnnxExporter`), where they become `Conv`, `ConvTranspose`, `MaxPool` / `AveragePool`, `Reshape`, `Flatten`,
 `MatMul` and `Softmax` operators. Volumes, for video and 3-D scans, are covered in
 [3-D convolutions](#3-d-convolutions-video-and-volumes).
+
+### Normalization, squeeze-and-excitation and attention
+
+These layers keep the shape of their input and work on 1-D, 2-D and 3-D feature maps alike. None of them uses
+statistics of other samples, so they compute the same while training and in inference, and with a batch of one.
+
+```csharp
+IConvolutionalNetwork net = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+{
+    InputChannels = 3, InputHeight = 32, InputWidth = 32, OutputDimension = 10, OutputApplySoftMax = true,
+    OptimizerType = OptimizerTypes.Adam,
+    Layers =
+    {
+        new ConvolutionLayerSettings { Filters = 64, KernelSize = 3, Padding = 1, ActivationType = ActivationTypes.Identity },
+        new GroupNormalizationLayerSettings { Groups = 32, ActivationType = ActivationTypes.SWISH },
+        new ResidualBlockSettings { Filters = 64, SqueezeExcitationReduction = 16 },      // SE-ResNet block
+        new SqueezeExcitationLayerSettings { Reduction = 16 },
+        new SelfAttentionLayerSettings { Heads = 4, NormalizationGroups = 32 },          // diffusion U-Net attention block
+        new ConvolutionLayerSettings { Filters = 128, KernelSize = 3, Stride = 2, Padding = 1, ActivationType = ActivationTypes.Identity },
+        new LayerNormalizationLayerSettings { Epsilon = 1e-6f },                         // ConvNeXt: over the channels
+        new InstanceNormalizationLayerSettings { ActivationType = ActivationTypes.RELU },
+        new ConvolutionalBlockAttentionLayerSettings { Reduction = 16, KernelSize = 7 }, // CBAM
+        new GlobalAveragePoolingLayerSettings()
+    }
+});
+```
+
+- **`GroupNormalizationLayerSettings`** (`Groups`, `Epsilon`, `ActivationType`): the channels are split into
+  `Groups` groups of neighbouring channels; every group of a sample is normalized over its channels and all their
+  positions, then every channel is scaled by a learned γ and shifted by a learned β (one each per channel), and the
+  activation follows. `Groups` must divide the channels. One group normalizes a sample over channels × positions
+  (PyTorch's `GroupNorm(1, C)`); as many groups as channels is instance normalization.
+- **`InstanceNormalizationLayerSettings`** (`Epsilon`, `ActivationType`): every channel of a sample normalized over
+  its positions, as `InstanceNorm2d(affine=True)` and ONNX's `InstanceNormalization`. It builds a group normalization
+  with one group per channel and saves as one.
+- **`LayerNormalizationLayerSettings`** (`Mode`, `Epsilon`, `ActivationType`) has two modes.
+  `LayerNormalizationMode.Channels`, the default, normalizes every position over its channels with γ and β per
+  channel: the layer norm of ConvNeXt and of channels-last transformers on images, which does not depend on the image
+  size. `LayerNormalizationMode.AllFeatures` normalizes every sample over all its values with γ and β per value, as
+  `nn.LayerNorm([C, H, W])`, which ties the layer to one input size.
+- **`SqueezeExcitationLayerSettings`** (`Reduction`, `HiddenChannels`, `ActivationType`): every channel is averaged,
+  a fully connected layer of channels / `Reduction` neurons (or `HiddenChannels`) with `ActivationType` (ReLU, or SiLU
+  as in EfficientNet) and a second one with a sigmoid give one scale per channel, which multiplies the channel.
+  `ResidualBlockSettings.SqueezeExcitationReduction` (and `ResidualBlock3DSettings`'s) puts one with ReLU at the end of
+  the block's main branch, before the input is added, as SE-ResNet does.
+- **`SelfAttentionLayerSettings`** (`Heads`, `KeyChannels`, `NormalizationGroups`, `Residual`): self-attention over
+  all positions, as the non-local block, SAGAN and the attention blocks of diffusion U-Nets. 1×1 convolutions give
+  every position a query and a key of `KeyChannels` values (as many as channels by default; SAGAN uses channels / 8)
+  and a value; every position takes the soft-max over all positions of its scaled dot products with their keys, the
+  mixed values go through an output 1×1 convolution, and the input is added (unless `Residual = false`). Several heads
+  split the queries, keys and values; `NormalizationGroups` group-normalizes the input before the projections. The
+  cost grows with the square of the positions, so it belongs on small feature maps.
+- **`ConvolutionalBlockAttentionLayerSettings`** (`Reduction`, `HiddenChannels`, `KernelSize`): CBAM's channel
+  attention (a shared two-layer perceptron on the average and on the maximum of every channel, summed, through a
+  sigmoid) followed by its spatial attention (a `KernelSize` convolution of the average and the maximum over the
+  channels, through a sigmoid, that scales every position). The kernel is 1 along axes one value long.
+
+All of them train in batches on all processors, save and load (checkpoints included), compact with 32, 16 and 8-bit
+weights and export to ONNX at opset 13: group and layer normalization as `InstanceNormalization` (with `Reshape` and
+`Transpose` around it where the groups or the channels-last order need it) followed by `Mul` and `Add`,
+squeeze-and-excitation and CBAM as global pools, 1×1 convolutions, `Sigmoid` and `Mul`, self-attention as `MatMul`,
+`Softmax` and `Transpose`. Group, instance and layer normalization, squeeze-and-excitation and residual blocks with
+squeeze-and-excitation also [convert back](#training-an-imported-network) from ONNX, as PyTorch writes them or as the
+exporter does; self-attention and CBAM export but do not convert back. The tests compare every gradient with finite
+differences, the normalizations with their definitions, and networks before and after saving, compacting and running
+in ONNX Runtime, and check that a small network with attention and normalization learns where a bright spot is.
 
 ### Transposed convolutions and image decoders
 
@@ -807,17 +876,32 @@ IConvolutionalNetwork video = NetworkFactory.BuildConvolutional(new Convolutiona
   `new ReshapeLayerSettings(channels, depth, height, width)` turns dense values into a volume.
 - A 3-D layer on an input one frame deep is the 2-D layer: a kernel one frame deep computes exactly what
   `ConvolutionLayerSettings` computes, so 3-D and 2-D networks share one implementation.
+- **`ResidualBlock3DSettings`** is the basic residual block on volumes, as in the 3-D ResNets for video (R3D-18) and
+  medical scans: 3×3×3 convolution with the strides, batch normalization and activation, 3×3×3 convolution and
+  batch normalization, added to the input and activated. When a stride or the channels change, the input goes through
+  a 1×1×1 convolution with the strides and batch normalization (the projection shortcut). `StrideDepth`,
+  `StrideHeight` and `StrideWidth` are separate (`Stride` sets all three), so a block can halve the rows and columns
+  and keep the frames; `SqueezeExcitationReduction` adds squeeze-and-excitation as in 2-D.
+- Group, instance and layer normalization, squeeze-and-excitation, self-attention and CBAM work on volumes too (see
+  [above](#normalization-squeeze-and-excitation-and-attention)): their positions are frames × rows × columns.
+
+```csharp
+new ResidualBlock3DSettings { Filters = 64 },
+new ResidualBlock3DSettings { Filters = 128, StrideDepth = 1, StrideHeight = 2, StrideWidth = 2 },   // halves rows and columns
+new ResidualBlock3DSettings { Filters = 256, Stride = 2, SqueezeExcitationReduction = 16 },
+```
 
 Refused, with an `ArgumentException` when the network is built: 2-D layers (convolution, pooling, transposed
-convolution, upsampling, 1-D layers) on an input more than one frame deep, residual blocks on volumes (3-D residual
-blocks are not supported), `Trilinear` on a 2-D upsampling layer and `Bilinear` on a 3-D one, and 3-D layers after a
+convolution, upsampling, 1-D layers) on an input more than one frame deep, `ResidualBlockSettings` on volumes (use
+`ResidualBlock3DSettings`), `Trilinear` on a 2-D upsampling layer and `Bilinear` on a 3-D one, and 3-D layers after a
 dense layer without a reshape layer between them. As in 2-D, transposed convolutions are neither grouped nor
 dilated.
 
 3-D networks support everything 2-D networks do: batch training on all processors (`TrainBatch`, `NetworkTrainer.Fit`),
 saving, loading and checkpoints, training with 16-bit and 8-bit weights, compaction (32, 16 and 8 bits, with batch
 normalization folded into the convolutions), ONNX export (`Conv`, `ConvTranspose`, `MaxPool` / `AveragePool` and
-`Resize` on [batch, channels, depth, height, width] tensors) and conversion back from ONNX. Networks of images save
+`Resize` on [batch, channels, depth, height, width] tensors) and conversion back from ONNX, 3-D residual blocks
+included. Networks of images save
 exactly as before. The tests compare every gradient with finite differences, the layers with values worked out by
 hand, the transposed convolution with the adjoint of the convolution, kernels one frame deep with the 2-D layers,
 networks before and after saving, compacting and running in ONNX Runtime, and check that a network learns the
@@ -1061,12 +1145,12 @@ model folds constants when it loads, drops intermediate values after their last 
 between runs, so one model can serve several threads at once.
 
 It reads every opset of the default ONNX domain, float, float16, bfloat16 and integer tensors, and these
-120 operators (`OnnxImporter.SupportedOperators`), with the attribute and input forms of each opset:
+121 operators (`OnnxImporter.SupportedOperators`), with the attribute and input forms of each opset:
 
 Abs, Acos, Acosh, Add, And, ArgMax, ArgMin, Asin, Asinh, Atan, Atanh, AveragePool, BatchNormalization,
 Cast, CastLike, Ceil, Celu, Clip, Concat, Constant, ConstantOfShape, Conv, ConvTranspose, Cos, Cosh, CumSum,
 DequantizeLinear, Div, Dropout, Elu, Equal, Erf, Exp, Expand, Flatten, Floor, Gather, GatherElements, Gelu, Gemm,
-GlobalAveragePool, GlobalMaxPool, Greater, GreaterOrEqual, GRU, HardSigmoid, HardSwish, Identity, If,
+GlobalAveragePool, GlobalMaxPool, Greater, GreaterOrEqual, GroupNormalization, GRU, HardSigmoid, HardSwish, Identity, If,
 InstanceNormalization, IsInf, IsNaN, LayerNormalization, LeakyRelu, Less, LessOrEqual, Log, LogSoftmax, Loop, LSTM,
 MatMul, Max, MaxPool, Mean, Min, Mish, Mod, Mul, Neg, Not, Or, Pad, Pow, PRelu, QuantizeLinear, Range,
 Reciprocal, ReduceL1, ReduceL2, ReduceLogSumExp, ReduceMax, ReduceMean, ReduceMin, ReduceProd, ReduceSum,
@@ -1115,8 +1199,15 @@ mlp.TrainBatch(inputs, targets);
   a volume; `Conv` (grouped, depthwise, dilated), `ConvTranspose`, `BatchNormalization`, max and average pools,
   global pools, `Resize`/`Upsample` by whole factors (linear on a volume becomes trilinear), the flattening of
   PyTorch and of Keras (channels-last, whose next dense layer is reordered), dense layers and the residual blocks
-  that `ResidualBlockLayer` builds. In 2-D models strides and paddings must be the same along rows and columns;
-  3-D nodes take their own value per axis. Residual `Add`s of volumes are refused.
+  that `ResidualBlockLayer` builds, on images and on volumes, with or without squeeze-and-excitation before the sum.
+  In 2-D models strides and paddings must be the same along rows and columns; 3-D nodes take their own value per axis.
+  Normalizations convert as PyTorch writes them: `InstanceNormalization` (instance normalization; after a `Reshape`
+  to [batch, groups, -1] and back, PyTorch's `GroupNorm` before opset 18; on channels-last values, layer
+  normalization of the channels), `GroupNormalization` (opsets 18 and 21), and `LayerNormalization` over the channels
+  of channels-last values (ConvNeXt's permute, `LayerNorm`, permute back) or over all values after the batch
+  (`nn.LayerNorm([C, H, W])`). A `Mul` and an `Add` of constants right after a normalization become its γ and β.
+  `x * Sigmoid(...)` of global average pooling through two 1×1 convolutions or two linear layers (torchvision's
+  `SqueezeExcitation`) becomes a squeeze-and-excitation layer.
 - **`ToRecurrentNetwork`** (see [Recurrent networks](#recurrent-networks-lstm-and-gru)): stacked ONNX `LSTM` (with
   peepholes), `GRU` and `RNN` (tanh) layers of one cell, direction and hidden size, forward, reverse or
   bidirectional, with the reshapes and transposes PyTorch writes around them, zero initial states, and a dense

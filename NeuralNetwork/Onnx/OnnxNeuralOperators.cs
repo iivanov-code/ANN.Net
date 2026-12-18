@@ -30,6 +30,8 @@ namespace ANN.Net.Onnx
                     return One(BatchNormalization(node, inputs));
                 case "InstanceNormalization":
                     return One(Normalize(inputs[0], 2, inputs[1], inputs[2], Float(node, "epsilon", 1e-5f), perChannel: true));
+                case "GroupNormalization":
+                    return One(GroupNormalize(node, inputs[0], inputs[1], inputs[2], opset));
                 case "LayerNormalization":
                     int axis = Axis(Int(node, "axis", -1), inputs[0].Rank);
                     return One(Normalize(inputs[0], axis, inputs[1], Optional(inputs, 2), Float(node, "epsilon", 1e-5f), perChannel: false));
@@ -431,6 +433,42 @@ namespace ANN.Net.Onnx
                 {
                     int k = perChannel ? channel : i % gains.Length;
                     result[(g * size) + i] = (float)(((values[i] - mean) * inverse * gains[k]) + (offsets == null ? 0 : offsets[perChannel ? channel : i % offsets.Length]));
+                }
+            }
+
+            return new OnnxTensor(result, x.Shape);
+        }
+
+        /// <summary>
+        /// Normalizes every group of consecutive channels of every sample; the scale and bias hold one value per group
+        /// before opset 21 and one per channel from then on
+        /// </summary>
+        private static OnnxTensor GroupNormalize(OnnxNode node, OnnxTensor x, OnnxTensor scale, OnnxTensor bias, long opset)
+        {
+            int groups = (int)Int(node, "num_groups", 0), channels = x.Rank > 1 ? x.Shape[1] : 0;
+            if (groups < 1 || channels % groups != 0) throw new NotSupportedException($"GroupNormalization needs num_groups that divide the {channels} channels, not {groups}");
+            int positions = OnnxTensor.Size(x.Shape[2..]), perGroup = channels / groups, size = perGroup * positions;
+            float[] input = x.ToFloats(), gains = scale.ToFloats(), offsets = bias.ToFloats();
+            int count = opset >= 21 ? channels : groups;
+            if (gains.Length != count || offsets.Length != count) throw new NotSupportedException($"GroupNormalization needs {count} scales and biases in opset {opset}");
+
+            float epsilon = Float(node, "epsilon", 1e-5f);
+            var result = new float[x.Length];
+            for (int start = 0; start < x.Length; start += size)
+            {
+                ReadOnlySpan<float> values = input.AsSpan(start, size);
+                double mean = 0, variance = 0;
+                foreach (float value in values) mean += value;
+                mean /= size;
+                foreach (float value in values) variance += (value - mean) * (value - mean);
+                variance /= size;
+
+                double inverse = 1 / Math.Sqrt(variance + epsilon);
+                int group = start / size % groups;
+                for (int i = 0; i < size; i++)
+                {
+                    int k = count == groups ? group : (group * perGroup) + (i / positions);
+                    result[start + i] = (float)(((values[i] - mean) * inverse * gains[k]) + offsets[k]);
                 }
             }
 

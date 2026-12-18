@@ -64,9 +64,11 @@ namespace ANN.Net.Onnx
                         graph.FloatTensor("ln_ones", Enumerable.Repeat(1f, shape.Positions).ToArray(), shape.Positions),
                         graph.FloatTensor("ln_zeros", new float[shape.Positions], shape.Positions)
                     }, OnnxGraph.FloatAttribute("epsilon", normalization.Epsilon));
+
+                    // the scale and shift broadcast along the channels, the last axis now
+                    value = Affine(value, Floats(normalization.Gamma), Floats(normalization.Beta), new long[] { shape.Channels });
                     value = graph.Node("Transpose", new[] { value }, OnnxGraph.IntsAttribute("perm", perm));
                     value = Reshape(value, shape, rank);
-                    value = Affine(value, Floats(normalization.Gamma), Floats(normalization.Beta), ChannelDims(shape, rank));
                     return OnnxActivations.Apply(graph, value, normalization.ActivationType);
                 }
 

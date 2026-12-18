@@ -21,10 +21,11 @@ namespace ANN.Net.Abstractions.Settings
         /// <summary>
         /// Frames (or slices) of a volume. 1, the default, is an image, which 2-D layers take; volumes deeper than one
         /// frame need the 3-D layers (<see cref="Convolution3DLayerSettings"/>, <see cref="Pooling3DLayerSettings"/>,
-        /// <see cref="TransposedConvolution3DLayerSettings"/>, <see cref="Upsampling3DLayerSettings"/>) until they are
-        /// flattened, for example by <see cref="GlobalAveragePoolingLayerSettings"/> or a dense layer. Batch normalization,
-        /// dropout, global average pooling, reshape and dense layers work on both. 3-D layers also take an image as a
-        /// volume one frame deep
+        /// <see cref="TransposedConvolution3DLayerSettings"/>, <see cref="Upsampling3DLayerSettings"/>,
+        /// <see cref="ResidualBlock3DSettings"/>) until they are flattened, for example by
+        /// <see cref="GlobalAveragePoolingLayerSettings"/> or a dense layer. Batch, group, instance and layer normalization,
+        /// squeeze-and-excitation, self-attention, CBAM, dropout, global average pooling, reshape and dense layers work on
+        /// both. 3-D layers also take an image as a volume one frame deep
         /// </summary>
         public int InputDepth { get; set; } = 1;
 

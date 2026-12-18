@@ -135,7 +135,11 @@ namespace ANN.Net.Tests.Convolutional
         {
             var random = new Random(depth);
             var optimizers = new List<LearningRateOptimizer>();
-            var layer = new SqueezeExcitationLayer(new Shape(6, depth, 3, 4), 2, ActivationTypes.HyperbolicTangens, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers);
+            SqueezeExcitationLayer layer;
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(11))
+            {
+                layer = new SqueezeExcitationLayer(new Shape(6, depth, 3, 4), 2, ActivationTypes.HyperbolicTangens, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers);
+            }
 
             ConvolutionalNetworkTests.AssertInputGradient(layer, random);
             ConvolutionalNetworkTests.AssertParameterGradients(layer, layer.Reduce.Weights, optimizers, random);
@@ -147,7 +151,12 @@ namespace ANN.Net.Tests.Convolutional
         [Fact]
         public void SqueezeExcitation_ScalesEveryChannelByTheSigmoidOfItsPerceptron()
         {
-            var layer = new SqueezeExcitationLayer(new Shape(2, 1, 2), 1, ActivationTypes.RELU, OptimizerTypes.Normal, WeightInitType.Xavier, new List<LearningRateOptimizer>());
+            SqueezeExcitationLayer layer;
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(12))
+            {
+                layer = new SqueezeExcitationLayer(new Shape(2, 1, 2), 1, ActivationTypes.RELU, OptimizerTypes.Normal, WeightInitType.Xavier, new List<LearningRateOptimizer>());
+            }
+
             new Quad[] { 1, -2 }.CopyTo(layer.Reduce.Weights.Values, 0);       // h = relu(m0 - 2 m1 + 0.5)
             layer.Reduce.Biases.Values[0] = 0.5f;
             new Quad[] { 2, -1 }.CopyTo(layer.Expand.Weights.Values, 0);       // z = (2h, -h) + (0, 1)
@@ -219,7 +228,12 @@ namespace ANN.Net.Tests.Convolutional
         {
             // with one position every query attends only to itself: the output is Wo (Wv x + bv) + bo + x
             var random = new Random(4);
-            var layer = new SelfAttentionLayer(new Shape(3, 1, 1), 1, 2, 0, true, OptimizerTypes.Normal, WeightInitType.Xavier, new List<LearningRateOptimizer>());
+            SelfAttentionLayer layer;
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(13))
+            {
+                layer = new SelfAttentionLayer(new Shape(3, 1, 1), 1, 2, 0, true, OptimizerTypes.Normal, WeightInitType.Xavier, new List<LearningRateOptimizer>());
+            }
+
             foreach (ConvolutionLayer projection in new[] { layer.Value, layer.Output })
             {
                 RandomValues(random, 3).CopyTo(projection.Biases.Values, 0);
@@ -241,7 +255,12 @@ namespace ANN.Net.Tests.Convolutional
             // the maxima over the channels and the positions have kinks, so the inputs are kept apart
             var random = new Random((depth * 100) + (height * 10) + width);
             var optimizers = new List<LearningRateOptimizer>();
-            var layer = new ConvolutionalBlockAttentionLayer(new Shape(4, depth, height, width), 2, kernel, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers);
+            ConvolutionalBlockAttentionLayer layer;
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(14))
+            {
+                layer = new ConvolutionalBlockAttentionLayer(new Shape(4, depth, height, width), 2, kernel, OptimizerTypes.Normal, WeightInitType.Xavier, optimizers);
+            }
+
             Assert.Equal(new Triple(depth > 1 ? kernel : 1, height > 1 ? kernel : 1, kernel), layer.Spatial.Kernel);
             RandomValues(random, 2).CopyTo(layer.Biases1.Values, 0);
 
@@ -262,8 +281,13 @@ namespace ANN.Net.Tests.Convolutional
         {
             var random = new Random((filters * 1000) + (strideDepth * 100) + (strideHeight * 10) + reduction);
             var optimizers = new List<LearningRateOptimizer>();
-            var block = new ResidualBlockLayer(new Shape(3, 3, 4, 4), filters, new Triple(strideDepth, strideHeight, strideWidth), true, ActivationTypes.HyperbolicTangens,
-                                               new NetworkMode(), OptimizerTypes.Normal, WeightInitType.Xavier, optimizers, reduction);
+            ResidualBlockLayer block;
+            using (ANN.Net.Utils.NetworkUtils.SeedRandom(15))
+            {
+                block = new ResidualBlockLayer(new Shape(3, 3, 4, 4), filters, new Triple(strideDepth, strideHeight, strideWidth), true, ActivationTypes.HyperbolicTangens,
+                                                   new NetworkMode(), OptimizerTypes.Normal, WeightInitType.Xavier, optimizers, reduction);
+            }
+
             Assert.Equal(filters != 3 || strideDepth != 1 || strideHeight != 1, block.Shortcut.Count > 0);
             Assert.Equal(reduction > 0 ? 5 : 4, block.Main.Count);
             Assert.All(block.Main.Concat(block.Shortcut).OfType<ConvolutionLayer>(), x => Assert.True(x.IsThreeDimensional));

@@ -126,7 +126,15 @@ namespace ANN.Net
         /// block; an activation that never decreases may also follow max pooling</item>
         /// <item>A residual Add whose branches are what <c>ResidualBlockSettings</c> builds: conv 3x3 → batch norm →
         /// activation → conv 3x3 → batch norm, added to the input or to conv 1x1 → batch norm, then the same activation.
-        /// Convolutions with a bias instead of batch normalization, as PyTorch exports them, convert as well</item>
+        /// Convolutions with a bias instead of batch normalization, as PyTorch exports them, convert as well. On volumes the
+        /// convolutions are 3x3x3 and 1x1x1 (<c>ResidualBlock3DSettings</c>), and a squeeze-and-excitation before the Add
+        /// becomes the block's <c>SqueezeExcitationReduction</c></item>
+        /// <item>InstanceNormalization (instance normalization; between a Reshape to [batch, groups, -1] and back, group
+        /// normalization; on channels-last values, layer normalization of the channels), GroupNormalization, and
+        /// LayerNormalization over all values after the batch or over the channels of channels-last values; a Mul and an
+        /// Add of constants right after one become its scale and shift</item>
+        /// <item>The product of a value with the sigmoid of its global average pooling through two 1x1 convolutions or
+        /// fully connected layers, which becomes squeeze-and-excitation</item>
         /// <item>Dropout, which becomes a dropout layer, Identity, and Softmax over all values at the end</item>
         /// </list>
         /// Anything else throws <see cref="NotSupportedException"/> naming the node. The network starts with

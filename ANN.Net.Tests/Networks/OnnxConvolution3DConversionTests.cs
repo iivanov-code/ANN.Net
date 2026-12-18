@@ -164,7 +164,7 @@ namespace ANN.Net.Tests.Networks
             string a = Conv(g, "input", new long[] { 1, 1, 1, 1, 1 }, 1);
             x = g.Node("Add", new[] { a, "input" });
             exception = Assert.Throws<NotSupportedException>(() => OnnxImporter.ToConvolutionalNetwork(OnnxImporter.Load(Model(g, x, new long[] { -1, 1, 2, 2, 2 }))));
-            Assert.Contains("3-D residual blocks are not supported", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("not a residual block", exception.Message, StringComparison.Ordinal);
 
             // more than three spatial axes
             g = new G();
