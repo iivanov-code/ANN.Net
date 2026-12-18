@@ -28,7 +28,7 @@ namespace ANN.Net.Recurrent
         private LstmLayer(LstmLayer master, ReplicaContext context)
             : base(master, context)
         {
-            peepholes = master.peepholes?.Replicate(context);
+            peepholes = master.peepholes?.Replicate(context, "peepholes");
         }
 
         public override RecurrentLayer Replicate(ReplicaContext context) => new LstmLayer(this, context);

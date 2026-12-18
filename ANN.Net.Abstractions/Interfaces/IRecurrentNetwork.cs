@@ -10,7 +10,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// <see cref="Step"/> runs one step at a time and keeps the state between calls, for inputs that arrive one by one.
     /// A network keeps what it computed last, so it must not be used by several threads at once
     /// </summary>
-    public interface IRecurrentNetwork : ISequenceNetwork
+    public interface IRecurrentNetwork : ISequenceNetwork, IFreezableNetwork
     {
         NeuronType CellType { get; }
 

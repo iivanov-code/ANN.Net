@@ -83,8 +83,8 @@ namespace ANN.Net.Convolutional
 
         private ResidualBlockLayer(ResidualBlockLayer master, ReplicaContext context)
         {
-            Main = master.Main.Select(x => x.Replicate(context)).ToArray();
-            Shortcut = master.Shortcut.Select(x => x.Replicate(context)).ToArray();
+            Main = master.Main.Select((x, i) => context.Named($"main.{i}", () => x.Replicate(context))).ToArray();
+            Shortcut = master.Shortcut.Select((x, i) => context.Named($"shortcut.{i}", () => x.Replicate(context))).ToArray();
             InputShape = master.InputShape;
             OutputShape = master.OutputShape;
             Filters = master.Filters;

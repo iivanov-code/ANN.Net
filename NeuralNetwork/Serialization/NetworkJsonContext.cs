@@ -15,6 +15,7 @@ namespace ANN.Net.Serialization
         UseStringEnumConverter = true)]
     [JsonSerializable(typeof(NetworkDocument))]
     [JsonSerializable(typeof(ModelDocument))]
+    [JsonSerializable(typeof(AdapterDocument))]
     internal sealed partial class NetworkJsonContext : JsonSerializerContext
     {
     }

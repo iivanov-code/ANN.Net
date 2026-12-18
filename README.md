@@ -388,6 +388,128 @@ Console.WriteLine($"best epoch {result.BestEpoch}: AUC {(float)result.BestMetric
 
 The same options work with `FitSequences`, `FitEncoderDecoder`, `FitGraphs` and distillation.
 
+## Fine-tuning: freezing layers, LoRA and adapters
+
+### Freezing layers
+
+Every network whose weights are whole tensors lists them in `Tensors` (`IFreezableNetwork`): matrix, convolutional
+(including batch normalization, residual blocks, 1-D and 3-D layers), transformer, encoder-decoder, recurrent and
+graph neural networks, and mixtures of experts and networks of networks, which list the tensors of their parts. Every
+tensor has a name, a length, the layer or block it belongs to and a `Trainable` flag. A frozen tensor keeps its values:
+it takes no step, its optimizer state does not change and weight decay leaves it alone. Gradients still pass through it
+to the trainable tensors before it, and frozen dense and projection matrices skip computing their own gradients. Gradient clipping
+(`BatchOptions.MaxGradientNorm`, `GradientClipping` of recurrent networks) measures only the trainable gradients.
+
+```csharp
+using ANN.Net.Abstractions.Interfaces;     // the freezing extension methods
+
+var network = (IMaskedSequenceNetwork)NetworkFactory.BuildTransformer(settings);
+foreach (INetworkTensor tensor in network.Tensors)
+    Console.WriteLine($"{tensor.Name} {tensor.Length} layer {tensor.Layer} trainable {tensor.Trainable}");
+
+network.FreezeFirst(4);                          // the embedding and blocks 0-3
+network.FreezeAllExceptLast(2);                  // only the last two blocks, the final normalization and the head train
+network.FreezeAllExcept("head");                 // only the head trains
+network.Freeze("blocks.*.attention");            // every attention sub-layer; "*" matches one name segment
+network.Unfreeze("blocks.5.feedForward");        // a name selects the tensors it is a prefix of, segment by segment
+network.Freeze(0);                               // the tensors of one layer or block
+network.UnfreezeAll();
+network.Tensors.Single(x => x.Name == "head.biases").Trainable = false;
+
+long trainable = network.TrainableParameterCount();
+IReadOnlyList<string> frozen = network.FrozenTensorNames();
+```
+
+Names are joined by dots: a transformer has `embedding`, `blocks.i.attentionNorm`,
+`blocks.i.attention.(query|key|value|latent|output|rotaryQuery|rotaryKey|positionBias)`, `blocks.i.feedForwardNorm`,
+`blocks.i.feedForward.(expansion|contraction|gate|up|down|router|experts.e.…)`, `finalNorm` and `head`, each with
+`.weights` and `.biases` or `.gains` and `.offsets`; an encoder-decoder puts `encoder.` and `decoder.` before its parts
+and its decoder blocks have `selfAttention`, `crossAttention` and their norms. Matrix, convolutional, recurrent and
+graph neural networks number their layers `layers.i` (`layers.i.kernels`, `layers.i.gamma`, `layers.i.main.j…` in
+residual blocks, `layers.i.forward.weights` in bidirectional networks), followed by `head` where the head is separate.
+Mixtures of experts have `gate.…` and `experts.i.…`, networks of networks `nodes.id.…`. Naming a tensor that does not
+exist throws, so a typo does not silently freeze nothing.
+
+A frozen batch normalization layer (both its gamma and beta frozen) computes with its running statistics, as in
+evaluation, and stops updating them: fine-tuning on a small data set does not disturb what it learnt. Frozen flags are
+saved by `NetworkSerializer` and `ModelSerializer` and come back on loading; with `SaveOptions.OptimizerState` a loaded
+network trains on exactly like the original. Freezing works with batch training on several threads (also after the
+replicas exist), quantization-aware training (frozen tensors keep their rounded values) and the training loop. The
+neuron networks (`Network`, and transformers with `FeedForwardType.NeuronGraph`, whose `Tensors` throws) have no
+tensors to freeze; the connections of a free-form graph can be kept fixed one by one with `GraphConnection.Trainable`.
+
+A typical transfer-learning run on an imported model:
+
+```csharp
+IConvolutionalNetwork network = OnnxImporter.ToConvolutionalNetwork(OnnxImporter.Load("resnet.onnx"), OptimizerTypes.Adam, LossFunctionTypes.CrossEntropy);
+foreach (LearningRateOptimizer optimizer in network.Optimizers) optimizer.LearningRate = 0.001f;
+network.FreezeAllExceptLast(1);                  // only the classifier learns the new classes
+network.Training = true;
+for (int epoch = 0; epoch < 20; epoch++) network.TrainBatch(images, labels);
+```
+
+### LoRA
+
+Low-rank adaptation adds a trainable update to chosen weight matrices: y = W x + (α / r) B A x, with A (inputs x rank)
+drawn at random, Kaiming-uniform or Gaussian, and B (rank x outputs) zero, so the adapted network starts out computing
+exactly what the base network did. Applying LoRA freezes the whole base network; only A and B train, with the
+optimizer type and weight decay of the matrix they adapt and `LearningRate` or the matrix's learning rate. `Dropout`
+drops inputs of the adapters only while training.
+
+```csharp
+var network = (IMaskedSequenceNetwork)NetworkFactory.BuildTransformer(settings);   // or loaded pre-trained weights
+network.ApplyLora(new LoraSettings
+{
+    Rank = 8, Alpha = 16,                                          // scale α / r
+    Targets = LoraTargets.Query | LoraTargets.Value | LoraTargets.FeedForward,
+    Dropout = 0.05f, Initialization = LoraInitialization.Kaiming, Seed = 1, LearningRate = 1e-3f
+});
+network.TrainBatch(sequences, targets);                           // trains A and B only
+
+AdapterSerializer.Save(network, "task.annadapter");               // the adapters alone: a few kilobytes
+ModelSerializer.Save(network, "fine-tuned.ann");                  // or the whole network with its adapters
+
+var other = (IMaskedSequenceNetwork)ModelSerializer.LoadSequence("base.ann");
+AdapterSerializer.Load(other, "task.annadapter");                 // applies LoRA and fills it in
+
+network.MergeLora();                                              // W += (α / r) B A; then compact or export as usual
+ICompactSequenceNetwork compact = NetworkCompactor.CompactSequence(network);
+OnnxExporter.Export(network, "fine-tuned.onnx");
+```
+
+| Target | Matrices |
+|---|---|
+| `Query`, `Key`, `Value`, `AttentionOutput` (`Attention` for all four) | the projections of self- and cross-attention. Grouped and multi-query attention adapt their smaller key and value projections; latent attention (MLA) adapts the query projection and the key and value up-projections from the latent, not the down-projection into the latent or the rotary projections |
+| `FeedForward` | expansion and contraction, the gate, up and down projections of gated (SwiGLU) networks, and those of every expert of a mixture (not the router). Neuron-graph feed-forward networks are refused |
+| `Embedding`, `Head` | the input projection(s) and the output projection |
+| `Dense` | the hidden layers of matrix networks and the hidden dense layers of convolutional networks (their last layer is the `Head`) |
+
+Encoder-decoder networks adapt the same parts of the encoder and the decoder. Convolution kernels are not adapted:
+freeze the convolutions and train or adapt the dense layers instead. The key-value cache of `BeginDecoding` holds the
+adapted keys and values, so decoding with LoRA gives what propagating the whole sequence gives. `RemoveLora()` drops
+the adapters without merging. `NetworkCompactor`, `OnnxExporter` and `CompactTransformer` refuse a network with
+unmerged adapters, and LoRA cannot be added during quantization-aware training.
+
+### Bottleneck adapters
+
+Houlsby adapters add a small residual network after the attention and/or the feed-forward sub-layer of every
+transformer and encoder-decoder block: x + up(f(down(x))), with the up-projection zero, so again the network starts
+unchanged. Adding them freezes the rest of the network (but not LoRA adapters, which can be combined with them).
+
+```csharp
+network.AddAdapters(new AdapterSettings
+{
+    BottleneckDimension = 16, ActivationType = ActivationTypes.RELU, AfterAttention = true, AfterFeedForward = true, Seed = 2
+});
+network.TrainBatch(sequences, targets);
+AdapterSerializer.Save(network, "task.annadapter");
+network.RemoveAdapters();
+```
+
+Bottleneck adapters are named `blocks.i.attentionAdapter.(down|up)…` and `blocks.i.feedForwardAdapter.…`
+(`crossAttentionAdapter` in decoder blocks). They are saved with the network or alone like LoRA adapters; compacting and
+ONNX export do not support them and throw `NotSupportedException`.
+
 ## Knowledge distillation
 
 Knowledge distillation (Hinton et al. 2015) trains a small **student** network to imitate a larger **teacher**. The

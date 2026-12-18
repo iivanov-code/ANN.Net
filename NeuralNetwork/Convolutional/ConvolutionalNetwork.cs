@@ -181,7 +181,8 @@ namespace ANN.Net.Convolutional
             Settings = master.Settings;
             mode = master.mode;
             Optimizers = new List<LearningRateOptimizer>();
-            Layers = master.Layers.Select(x => x.Replicate(context)).ToList();
+            Layers = master.Layers.Select((x, l) => context.Named("layers", () => context.Named(l.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                                                                                () => x.Replicate(context)))).ToList();
             OutputDimension = master.OutputDimension;
             Errors = new Quad[OutputDimension];
         }

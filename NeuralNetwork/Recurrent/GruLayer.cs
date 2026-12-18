@@ -40,7 +40,7 @@ namespace ANN.Net.Recurrent
             dReset = new float[master.HiddenSize];
             if (master.ResetAfter)
             {
-                recurrentBias = master.recurrentBias.Replicate(context);
+                recurrentBias = master.recurrentBias.Replicate(context, "recurrentBiases");
                 recurrentDeltas = new float[master.Columns];
             }
         }

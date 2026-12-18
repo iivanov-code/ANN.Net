@@ -9,7 +9,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// layers a node has information from the nodes up to k edges away. It predicts every node
     /// (<see cref="GraphReadout.Nodes"/>) or the whole graph from its pooled nodes
     /// </summary>
-    public interface IGraphNeuralNetwork
+    public interface IGraphNeuralNetwork : IFreezableNetwork
     {
         /// <summary>
         /// One output vector for every node, or a single one for the graph

@@ -7,7 +7,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// A sequence network whose attention can be limited per sequence, for example to a prefix language model or to
     /// padding of different lengths
     /// </summary>
-    public interface IMaskedSequenceNetwork : ISequenceNetwork
+    public interface IMaskedSequenceNetwork : ISequenceNetwork, ILoraNetwork, IAdapterNetwork
     {
         /// <summary>
         /// Propagates with <paramref name="mask"/> in place of the causal mask of the settings; Backpropagate uses it

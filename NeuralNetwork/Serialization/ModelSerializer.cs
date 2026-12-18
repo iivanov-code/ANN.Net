@@ -212,6 +212,8 @@ namespace ANN.Net
                     {
                         document.Transformer = transformer.Settings;
                         document.Training = transformer.Training;
+                        document.Lora = transformer.Lora;
+                        document.Adapters = transformer.Adapters;
                     });
 
                 case EncoderDecoderNetwork encoderDecoder:
@@ -219,6 +221,8 @@ namespace ANN.Net
                     {
                         document.EncoderDecoder = encoderDecoder.Settings;
                         document.Training = encoderDecoder.Training;
+                        document.Lora = encoderDecoder.Lora;
+                        document.Adapters = encoderDecoder.Adapters;
                     });
 
                 case GraphNeural.GraphNeuralNetwork graphNetwork:
@@ -295,6 +299,7 @@ namespace ANN.Net
             {
                 Kind = kind,
                 Tensors = context.Links.Count,
+                FrozenTensors = FrozenIndexes(context),
                 Dropouts = context.Dropouts.Count == 0 ? null : context.Dropouts.Select(x => new DropoutPositionDocument { Seed = x.Seed, Position = x.Position }).ToList()
             };
 
@@ -313,12 +318,16 @@ namespace ANN.Net
                 {
                     case TransformerKind:
                         var transformer = new TransformerNetwork(Required(document.Transformer, "transformer settings"));
+                        if (document.Lora != null) transformer.ApplyLora(document.Lora);
+                        if (document.Adapters != null) transformer.AddAdapters(document.Adapters);
                         Restore(document, transformer.EnumerateTensors(), tensors);
                         transformer.Training = document.Training ?? true;
                         return transformer;
 
                     case EncoderDecoderKind:
                         var encoderDecoder = new EncoderDecoderNetwork(Required(document.EncoderDecoder, "encoder-decoder settings"));
+                        if (document.Lora != null) encoderDecoder.ApplyLora(document.Lora);
+                        if (document.Adapters != null) encoderDecoder.AddAdapters(document.Adapters);
                         Restore(document, encoderDecoder.EnumerateTensors(), tensors);
                         encoderDecoder.Training = document.Training ?? true;
                         return encoderDecoder;
@@ -390,9 +399,20 @@ namespace ANN.Net
             Require(document.Tensors == context.Links.Count, $"The {document.Kind} has {context.Links.Count} tensors, the file {document.Tensors}");
             tensors.AddRange(context.Links.Select(x => (x.Values, x.Master)));
 
+            // exactly the frozen tensors of the file are frozen, also when adding adapters froze the others
+            var frozen = new HashSet<int>(document.FrozenTensors ?? new List<int>());
+            Require(frozen.All(x => x >= 0 && x < context.Links.Count), "The file freezes a tensor the model does not have");
+            for (int i = 0; i < context.Links.Count; i++) context.Links[i].Master.Frozen = frozen.Contains(i);
+
             List<DropoutPositionDocument> dropouts = document.Dropouts ?? new List<DropoutPositionDocument>();
             Require(dropouts.Count == context.Dropouts.Count, $"The {document.Kind} has {context.Dropouts.Count} dropouts, the file {dropouts.Count}");
             for (int i = 0; i < dropouts.Count; i++) context.Dropouts[i].Restore(dropouts[i].Seed, dropouts[i].Position);
+        }
+
+        private static List<int> FrozenIndexes(ReplicaContext context)
+        {
+            List<int> frozen = Enumerable.Range(0, context.Links.Count).Where(i => context.Links[i].Master.Frozen).ToList();
+            return frozen.Count == 0 ? null : frozen;
         }
 
         private static ReplayableRandom Resume(RandomDocument random) =>

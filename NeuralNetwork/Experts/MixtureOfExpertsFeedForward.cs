@@ -46,8 +46,9 @@ namespace ANN.Net.Experts
 
         private MixtureOfExpertsFeedForward(MixtureOfExpertsFeedForward master, ReplicaContext context)
         {
-            router = master.router.Replicate(context);
-            experts = master.experts.Select(x => (FeedForwardNetwork)x.Replicate(context)).ToArray();
+            router = context.Named("router", () => master.router.Replicate(context));
+            experts = master.experts.Select((x, e) => context.Named("experts", () => context.Named(e.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                                                                                    () => (FeedForwardNetwork)x.Replicate(context)))).ToArray();
             ExpertsPerToken = master.ExpertsPerToken;
             LoadBalancingWeight = master.LoadBalancingWeight;
             usage = new long[experts.Length];

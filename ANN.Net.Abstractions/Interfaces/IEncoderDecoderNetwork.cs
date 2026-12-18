@@ -9,7 +9,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// It produces one output vector for every decoder input vector; in training the decoder inputs are the targets
     /// shifted right by one position (teacher forcing)
     /// </summary>
-    public interface IEncoderDecoderNetwork
+    public interface IEncoderDecoderNetwork : ILoraNetwork, IAdapterNetwork
     {
         /// <summary>
         /// Encodes <paramref name="source"/> and decodes <paramref name="decoderInputs"/>; returns one output vector for

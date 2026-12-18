@@ -38,9 +38,9 @@ namespace ANN.Net.Transformers
 
         private GatedFeedForwardNetwork(GatedFeedForwardNetwork master, ReplicaContext context)
         {
-            this.gate = master.gate.Replicate(context);
-            this.up = master.up.Replicate(context);
-            this.down = master.down.Replicate(context);
+            this.gate = context.Named("gate", () => master.gate.Replicate(context));
+            this.up = context.Named("up", () => master.up.Replicate(context));
+            this.down = context.Named("down", () => master.down.Replicate(context));
             this.activation = NetworkUtils.GetActivation(master.ActivationType);
             this.ActivationType = master.ActivationType;
         }

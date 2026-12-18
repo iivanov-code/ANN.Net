@@ -21,6 +21,22 @@ namespace ANN.Net.Recurrent
     /// </summary>
     internal sealed partial class RecurrentNetwork : IRecurrentNetwork, IIncrementalDecoder
     {
+        /// <summary>
+        /// Name of layer <paramref name="index"/>: its level, and with two directions the direction, such as "1.backward"
+        /// </summary>
+        private static string LayerName(int index, int directions, bool backward)
+        {
+            string level = (index / directions).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (directions == 1) return backward ? level + ".backward" : level;
+            return level + (index % directions == 0 ? ".forward" : ".backward");
+        }
+
+        /// <summary>
+        /// Every trainable tensor: "layers.i" (with ".forward" and ".backward" for the two directions of a level),
+        /// "attention" and "head.weights", "head.biases"
+        /// </summary>
+        IReadOnlyList<INetworkTensor> IFreezableNetwork.Tensors => FineTuning.NetworkTensor.From(EnumerateTensors());
+
         private const double LogEpsilon = 1e-7;
 
         private readonly RecurrentNetworkSettings settings;
@@ -79,10 +95,11 @@ namespace ANN.Net.Recurrent
             settings = master.settings;
             (forward, backward, directions) = (master.forward, master.backward, master.directions);
             Optimizers = new List<LearningRateOptimizer>();
-            layers = master.layers.Select(x => x.Replicate(context)).ToArray();
-            attention = master.attention?.Replicate(context);
-            outputWeights = master.outputWeights.Replicate(context);
-            outputBiases = master.outputBiases.Replicate(context);
+            layers = context.Named("layers", () => master.layers.Select((x, l) => context.Named(LayerName(l, master.directions, master.backward),
+                                                                                                          () => x.Replicate(context))).ToArray());
+            attention = context.Named("attention", () => master.attention?.Replicate(context));
+            outputWeights = context.Named("head", () => master.outputWeights.Replicate(context, "weights"));
+            outputBiases = context.Named("head", () => master.outputBiases.Replicate(context, "biases"));
             tensors = Collect();
         }
 

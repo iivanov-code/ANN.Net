@@ -101,14 +101,14 @@ namespace ANN.Net.Transformers
             this.layout = master.layout;
             this.mode = master.mode;
             this.features = master.features;
-            this.queryProjection = master.queryProjection.Replicate(context);
-            this.latentProjection = master.latentProjection?.Replicate(context);
-            this.keyProjection = master.keyProjection.Replicate(context);
-            this.valueProjection = master.valueProjection.Replicate(context);
-            this.outputProjection = master.outputProjection.Replicate(context);
-            this.rotaryQueryProjection = master.rotaryQueryProjection?.Replicate(context);
-            this.rotaryKeyProjection = master.rotaryKeyProjection?.Replicate(context);
-            this.positionBias = master.positionBias?.Replicate(context);
+            this.queryProjection = context.Named("query", () => master.queryProjection.Replicate(context));
+            this.latentProjection = context.Named("latent", () => master.latentProjection?.Replicate(context));
+            this.keyProjection = context.Named("key", () => master.keyProjection.Replicate(context));
+            this.valueProjection = context.Named("value", () => master.valueProjection.Replicate(context));
+            this.outputProjection = context.Named("output", () => master.outputProjection.Replicate(context));
+            this.rotaryQueryProjection = context.Named("rotaryQuery", () => master.rotaryQueryProjection?.Replicate(context));
+            this.rotaryKeyProjection = context.Named("rotaryKey", () => master.rotaryKeyProjection?.Replicate(context));
+            this.positionBias = context.Named("positionBias", () => master.positionBias?.Replicate(context));
             this.dropout = master.dropout?.Replicate(context);
         }
 
@@ -990,8 +990,9 @@ namespace ANN.Net.Transformers
             int queryOffset = head * dimension;
             int keyOffset = (head / this.layout.GroupSize) * dimension;
             int offset = cache.Length - cache.Keys.Count;
-            Quad[,] keyWeights = this.keyProjection.Weights;
-            Quad[,] valueWeights = this.valueProjection.Weights;
+            // with LoRA adapters on the up-projections, their updates are folded in as well
+            Quad[,] keyWeights = this.keyProjection.EffectiveWeights;
+            Quad[,] valueWeights = this.valueProjection.EffectiveWeights;
 
             var foldedQuery = new Quad[latentDimension];
             for (int a = 0; a < latentDimension; a++)

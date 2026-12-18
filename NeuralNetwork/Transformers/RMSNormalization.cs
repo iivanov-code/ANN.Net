@@ -63,7 +63,7 @@ namespace ANN.Net.Transformers
         private RMSNormalization(RMSNormalization master, ReplicaContext context)
         {
             this.gains = master.gains;
-            this.gainOptimizer = context.Link(master.gainOptimizer, master.gains);
+            this.gainOptimizer = context.Link(master.gainOptimizer, master.gains, "gains");
         }
 
         public INormalization Replicate(ReplicaContext context) => new RMSNormalization(this, context);

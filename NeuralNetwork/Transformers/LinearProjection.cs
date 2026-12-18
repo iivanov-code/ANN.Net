@@ -14,13 +14,14 @@ namespace ANN.Net.Transformers
     /// every weight owns its optimizer and is updated as soon as its gradient is known
     /// </summary>
     [Serializable]
-    internal class LinearProjection
+    internal class LinearProjection : FineTuning.ILoraTarget
     {
         private readonly Quad[,] weights;
         private readonly Quad[] biases;
         private readonly ArrayOptimizer weightOptimizer;
         private readonly ArrayOptimizer biasOptimizer;
         private Quad[][] lastInputs;
+        private FineTuning.LoraAdapter lora;
 
         [NonSerialized]
         private Quad[] weightGradientBuffer;
@@ -58,8 +59,9 @@ namespace ANN.Net.Transformers
         {
             this.weights = master.weights;
             this.biases = master.biases;
-            this.weightOptimizer = context.Link(master.weightOptimizer, master.weights);
-            this.biasOptimizer = context.Link(master.biasOptimizer, master.biases);
+            this.weightOptimizer = context.Link(master.weightOptimizer, master.weights, "weights");
+            this.biasOptimizer = context.Link(master.biasOptimizer, master.biases, "biases");
+            this.lora = master.lora?.Replicate(context);
         }
 
         public LinearProjection Replicate(ReplicaContext context) => new LinearProjection(this, context);
@@ -72,10 +74,40 @@ namespace ANN.Net.Transformers
 
         public Quad[] Biases => this.biases;
 
+        public ArrayOptimizer WeightOptimizer => this.weightOptimizer;
+
+        internal ArrayOptimizer BiasOptimizer => this.biasOptimizer;
+
+        /// <summary>
+        /// The LoRA adapter of the weights, or null
+        /// </summary>
+        public FineTuning.LoraAdapter Lora
+        {
+            get => this.lora;
+            set => this.lora = value;
+        }
+
+        /// <summary>
+        /// The weights the projection computes with: with a LoRA adapter a copy with its update added
+        /// </summary>
+        public Quad[,] EffectiveWeights
+        {
+            get
+            {
+                if (this.lora == null) return this.weights;
+
+                var merged = (Quad[,])this.weights.Clone();
+                this.lora.MergeInto(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref merged[0, 0], merged.Length));
+                return merged;
+            }
+        }
+
+        Span<Quad> FineTuning.ILoraTarget.WeightSpan => this.WeightSpan;
+
         /// <summary>
         /// The weights as one row-major span: row i holds the weights from input i
         /// </summary>
-        private Span<Quad> WeightSpan => System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref this.weights[0, 0], this.weights.Length);
+        internal Span<Quad> WeightSpan => System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref this.weights[0, 0], this.weights.Length);
 
         public Quad[][] Propagate(Quad[][] inputs)
         {
@@ -102,6 +134,7 @@ namespace ANN.Net.Transformers
                 outputs[t] = output;
             }
 
+            this.lora?.Add(inputs, outputs);
             this.lastInputs = inputs;
             return outputs;
         }
@@ -121,9 +154,11 @@ namespace ANN.Net.Transformers
             int outputsCount = this.OutputsCount;
 
             Span<Quad> weights = this.WeightSpan;
+            // a frozen matrix needs no gradient of its own, only the gradient of its inputs
+            bool trainWeights = !this.weightOptimizer.Frozen;
             // kept between calls; the gradients of all positions are added up in it
             Quad[] weightGradients = this.weightGradientBuffer ??= new Quad[inputsCount * outputsCount];
-            Array.Clear(weightGradients);
+            if (trainWeights) Array.Clear(weightGradients);
             Quad[] biasGradients = new Quad[outputsCount];
             Quad[][] inputGradients = TransformerUtils.CreateSequence(this.lastInputs.Length, inputsCount);
 
@@ -146,10 +181,11 @@ namespace ANN.Net.Transformers
                     for (int j = 0; j < outputsCount; j++) sum += outputGradient[j] * row[j];
                     inputGradient[i] = sum;
 
-                    VectorMath.Axpy(input[i], outputGradient, weightGradients.AsSpan(i * outputsCount, outputsCount));
+                    if (trainWeights) VectorMath.Axpy(input[i], outputGradient, weightGradients.AsSpan(i * outputsCount, outputsCount));
                 }
             }
 
+            this.lora?.Backpropagate(outputGradients, inputGradients);
             this.weightOptimizer.Step(weights, weightGradients, 0);
             this.biasOptimizer.Step(this.biases, biasGradients, 0);
 

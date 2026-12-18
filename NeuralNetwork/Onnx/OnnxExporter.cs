@@ -78,6 +78,7 @@ namespace ANN.Net
         public static byte[] Export(ISequenceNetwork network, OnnxSequenceExportOptions options = null)
         {
             ArgumentNullException.ThrowIfNull(network);
+            FineTuning.FineTuningGuard.RequireNoAdapters(network);
             options ??= new OnnxSequenceExportOptions();
             if (network is IRecurrentNetwork recurrent)
             {
@@ -122,6 +123,7 @@ namespace ANN.Net
         public static byte[] Export(IEncoderDecoderNetwork network, OnnxSequenceExportOptions options = null)
         {
             ArgumentNullException.ThrowIfNull(network);
+            FineTuning.FineTuningGuard.RequireNoAdapters(network);
             if (network is not Transformers.EncoderDecoderNetwork encoderDecoder)
                 throw new NotSupportedException($"A {network.GetType().Name} cannot be exported to ONNX as an encoder-decoder transformer");
 
@@ -162,6 +164,7 @@ namespace ANN.Net
         public static byte[] Export(INetwork network, OnnxExportOptions options = null)
         {
             ArgumentNullException.ThrowIfNull(network);
+            FineTuning.FineTuningGuard.RequireNoAdapters(network);
             options ??= new OnnxExportOptions();
 
             if (network is Convolutional.ConvolutionalNetwork convolutional)

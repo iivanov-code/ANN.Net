@@ -22,6 +22,8 @@ namespace ANN.Net.Transformers
         private readonly Convolutional.NetworkMode mode;
         private readonly Utils.Dropout attentionDropout;
         private readonly Utils.Dropout feedForwardDropout;
+        private FineTuning.BottleneckAdapter attentionAdapter;
+        private FineTuning.BottleneckAdapter feedForwardAdapter;
 
         public TransformerEncoderBlock(int modelDimension,
                                        int headsCount,
@@ -56,13 +58,33 @@ namespace ANN.Net.Transformers
 
         private TransformerEncoderBlock(TransformerEncoderBlock master, ReplicaContext context)
         {
-            this.attentionNormalization = master.attentionNormalization.Replicate(context);
-            this.attention = master.attention.Replicate(context);
-            this.feedForwardNormalization = master.feedForwardNormalization.Replicate(context);
-            this.feedForward = master.feedForward.Replicate(context);
+            this.attentionNormalization = context.Named("attentionNorm", () => master.attentionNormalization.Replicate(context));
+            this.attention = context.Named("attention", () => master.attention.Replicate(context));
+            this.feedForwardNormalization = context.Named("feedForwardNorm", () => master.feedForwardNormalization.Replicate(context));
+            this.feedForward = context.Named("feedForward", () => master.feedForward.Replicate(context));
             this.mode = master.mode;
             this.attentionDropout = master.attentionDropout?.Replicate(context);
             this.feedForwardDropout = master.feedForwardDropout?.Replicate(context);
+            this.attentionAdapter = context.Named("attentionAdapter", () => master.attentionAdapter?.Replicate(context));
+            this.feedForwardAdapter = context.Named("feedForwardAdapter", () => master.feedForwardAdapter?.Replicate(context));
+        }
+
+        /// <summary>
+        /// Bottleneck adapter on the output of the attention, or null
+        /// </summary>
+        internal FineTuning.BottleneckAdapter AttentionAdapter
+        {
+            get => this.attentionAdapter;
+            set => this.attentionAdapter = value;
+        }
+
+        /// <summary>
+        /// Bottleneck adapter on the output of the feed-forward network, or null
+        /// </summary>
+        internal FineTuning.BottleneckAdapter FeedForwardAdapter
+        {
+            get => this.feedForwardAdapter;
+            set => this.feedForwardAdapter = value;
         }
 
         public TransformerEncoderBlock Replicate(ReplicaContext context) => new TransformerEncoderBlock(this, context);
@@ -80,10 +102,12 @@ namespace ANN.Net.Transformers
         public Quad[][] Propagate(Quad[][] inputs, AttentionMask mask)
         {
             Quad[][] attended = this.attention.Propagate(this.attentionNormalization.Propagate(inputs), mask);
+            if (this.attentionAdapter != null) attended = this.attentionAdapter.Propagate(attended);
             if (this.attentionDropout != null) attended = this.attentionDropout.Apply(attended, this.mode.Training);
             Quad[][] residual = TransformerUtils.SequenceSum(inputs, attended);
 
             Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(residual));
+            if (this.feedForwardAdapter != null) transformed = this.feedForwardAdapter.Propagate(transformed);
             if (this.feedForwardDropout != null) transformed = this.feedForwardDropout.Apply(transformed, this.mode.Training);
             return TransformerUtils.SequenceSum(residual, transformed);
         }
@@ -94,10 +118,12 @@ namespace ANN.Net.Transformers
         public Quad[][] Backpropagate(Quad[][] outputGradients)
         {
             Quad[][] transformedGradients = this.feedForwardDropout?.Backpropagate(outputGradients) ?? outputGradients;
+            if (this.feedForwardAdapter != null) transformedGradients = this.feedForwardAdapter.Backpropagate(transformedGradients);
             Quad[][] feedForwardGradients = this.feedForwardNormalization.Backpropagate(this.feedForward.Backpropagate(transformedGradients));
             Quad[][] residualGradients = TransformerUtils.SequenceSum(outputGradients, feedForwardGradients);
 
             Quad[][] attendedGradients = this.attentionDropout?.Backpropagate(residualGradients) ?? residualGradients;
+            if (this.attentionAdapter != null) attendedGradients = this.attentionAdapter.Backpropagate(attendedGradients);
             Quad[][] attentionGradients = this.attentionNormalization.Backpropagate(this.attention.Backpropagate(attendedGradients));
             return TransformerUtils.SequenceSum(residualGradients, attentionGradients);
         }
@@ -107,11 +133,23 @@ namespace ANN.Net.Transformers
         /// </summary>
         public Quad[] Step(Quad[] input, AttentionCache cache)
         {
-            Quad[] attended = this.attention.Step(this.attentionNormalization.Propagate(new[] { input })[0], cache, selfAttention: true);
-            Quad[][] residual = TransformerUtils.SequenceSum(new[] { input }, new[] { attended });
+            // nothing is dropped, also not on the path of a LoRA adapter
+            bool training = this.mode.Training;
+            this.mode.Training = false;
+            try
+            {
+                Quad[] attended = this.attention.Step(this.attentionNormalization.Propagate(new[] { input })[0], cache, selfAttention: true);
+                if (this.attentionAdapter != null) attended = this.attentionAdapter.Propagate(new[] { attended })[0];
+                Quad[][] residual = TransformerUtils.SequenceSum(new[] { input }, new[] { attended });
 
-            Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(residual));
-            return TransformerUtils.SequenceSum(residual, transformed)[0];
+                Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(residual));
+                if (this.feedForwardAdapter != null) transformed = this.feedForwardAdapter.Propagate(transformed);
+                return TransformerUtils.SequenceSum(residual, transformed)[0];
+            }
+            finally
+            {
+                this.mode.Training = training;
+            }
         }
 
         internal static IFeedForwardNetwork CreateFeedForward(FeedForwardType feedForwardType,

@@ -7,7 +7,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// <c>NetworkFactory.BuildNested</c>. A nested network is a vector network itself, so it can sit inside a node of
     /// another one, to any depth
     /// </summary>
-    public interface INestedNetwork : INetwork, IVectorNetwork
+    public interface INestedNetwork : INetwork, IVectorNetwork, IFreezableNetwork
     {
         /// <summary>
         /// Outputs for the input values; one method for <see cref="INetwork"/> and <see cref="IVectorNetwork"/>
