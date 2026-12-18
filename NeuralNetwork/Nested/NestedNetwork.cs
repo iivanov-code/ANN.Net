@@ -62,6 +62,15 @@ namespace ANN.Net.Nested
 
         public long ParameterCount => order.Sum(x => x.Network.ParameterCount);
 
+        /// <summary>
+        /// The tensors of the node networks that can be frozen, named "nodes.id..." by node id (a transformer node
+        /// wrapped as a vector network included)
+        /// </summary>
+        public IReadOnlyList<INetworkTensor> Tensors =>
+            order.SelectMany(x => FineTuning.NetworkTensor.Prefixed("nodes." + x.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                                                    x.Network is SequenceVectorNetwork sequence ? sequence.Network : x.Network))
+                 .ToList();
+
         public ICollection<LearningRateOptimizer> Optimizers => optimizers;
 
         public IReadOnlyDictionary<uint, IVectorNetwork> Nodes => order.ToDictionary(x => x.Id, x => x.Network);

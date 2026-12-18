@@ -17,7 +17,7 @@ namespace ANN.Net.Matrix
     /// Weights from every input, and from the bias neuron of the previous layer, to every neuron of a layer
     /// </summary>
     [Serializable]
-    internal sealed class MatrixLayer
+    internal sealed class MatrixLayer : FineTuning.ILoraTarget
     {
         private readonly IActivationFunction function;
 
@@ -49,10 +49,22 @@ namespace ANN.Net.Matrix
             function = NetworkUtils.GetActivation(master.Activation);
             Weights = master.Weights;
             Bias = master.Bias;
-            WeightOptimizer = context.Link(master.WeightOptimizer, master.Weights);
-            BiasOptimizer = master.Bias == null ? null : context.Link(master.BiasOptimizer, master.Bias);
+            WeightOptimizer = context.Link(master.WeightOptimizer, master.Weights, "weights");
+            BiasOptimizer = master.Bias == null ? null : context.Link(master.BiasOptimizer, master.Bias, "biases");
             Dropout = master.Dropout?.Replicate(context);
+            Lora = master.Lora?.Replicate(context);
         }
+
+        /// <summary>
+        /// LoRA adapter of the weights, or null
+        /// </summary>
+        public FineTuning.LoraAdapter Lora { get; set; }
+
+        int FineTuning.ILoraTarget.InputsCount => Inputs;
+
+        int FineTuning.ILoraTarget.OutputsCount => Outputs;
+
+        Span<Quad> FineTuning.ILoraTarget.WeightSpan => Weights;
 
         public MatrixLayer Replicate(ReplicaContext context) => new MatrixLayer(this, context);
 
@@ -218,6 +230,7 @@ namespace ANN.Net.Matrix
                 VectorMath.Axpy(input[i], Weights.AsSpan(i * Outputs, Outputs), pre);
             }
 
+            Lora?.Add(input, pre);
             for (int j = 0; j < Outputs; j++)
             {
                 Quad sum = pre[j];
@@ -249,6 +262,8 @@ namespace ANN.Net.Matrix
 
             var inputGradient = new Quad[Inputs];
             Quad[] rowGradient = rowGradientBuffer ??= new Quad[Outputs];
+            // a frozen matrix needs no gradient of its own
+            bool trainWeights = !WeightOptimizer.Frozen;
             for (int i = 0; i < Inputs; i++)
             {
                 Quad sum = 0;
@@ -261,11 +276,13 @@ namespace ANN.Net.Matrix
                 inputGradient[i] = sum;
 
                 // the row's gradients delta[j] · input[i], then one optimizer step over the whole row
+                if (!trainWeights) continue;
                 VectorMath.Scale(input[i], delta, rowGradient);
                 WeightOptimizer.Step(Weights.AsSpan(row, Outputs), rowGradient, row);
             }
 
             WeightOptimizer.Advance();
+            Lora?.Backpropagate(delta, inputGradient);
 
             if (Bias != null)
             {

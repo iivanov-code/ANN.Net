@@ -483,9 +483,11 @@ namespace ANN.Net
             {
                 case NetworkKind.Layered:
                     if (document.Matrix == true)
-                        return MatrixSerializer.RestoreMaster(MatrixSerializer.RestoreDropout(Matrix.MatrixNetwork.FromNetwork(network), document.Dropout), document);
+                        return MatrixSerializer.RestoreFineTuning(MatrixSerializer.RestoreMaster(MatrixSerializer.RestoreDropout(Matrix.MatrixNetwork.FromNetwork(network), document.Dropout), document),
+                                                                  document);
                     if (document.Dropout != null) throw new InvalidDataException("Only matrix networks have dropout");
                     if (document.MasterWeights != null || document.Quantization != null) throw new InvalidDataException("Only matrix networks have master weights");
+                    if (document.Lora != null || document.FrozenTensors != null) throw new InvalidDataException("Only matrix networks have LoRA adapters and frozen tensors");
                     return network;
 
                 case NetworkKind.Graph:

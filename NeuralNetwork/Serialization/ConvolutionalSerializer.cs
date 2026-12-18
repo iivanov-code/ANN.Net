@@ -26,7 +26,10 @@ namespace ANN.Net.Serialization
                 OutputActivationType = settings.OutputActivationType,
                 OptimizerType = settings.OptimizerType,
                 Training = network.Training,
-                Layers = network.Layers.Select(ToDocument).ToList()
+                Layers = network.Layers.Select(ToDocument).ToList(),
+                FrozenTensors = FineTuning.NetworkTensor.FrozenNames(network),
+                Lora = network.Lora,
+                LoraTensors = FineTuning.LoraPersistence.Save(network.LoraTargetsOf(Abstractions.Enums.LoraTargets.All))
             };
         }
 
@@ -248,6 +251,8 @@ namespace ANN.Net.Serialization
                 Restore(network.Layers[i], layers[i], i.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
 
+            FineTuning.LoraPersistence.Restore(network, document.Lora, document.LoraTensors, () => network.LoraTargetsOf(Abstractions.Enums.LoraTargets.All));
+            FineTuning.NetworkTensor.RestoreFrozen(network, document.FrozenTensors ?? new List<string>());
             return network;
         }
 

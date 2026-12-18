@@ -9,7 +9,7 @@ namespace ANN.Net.Abstractions.Interfaces
     /// per input. It is a network and a vector network: it trains on its own, sits inside nested networks, and saves
     /// and loads when the gate and every expert can
     /// </summary>
-    public interface IMixtureOfExpertsNetwork : INetwork, IVectorNetwork
+    public interface IMixtureOfExpertsNetwork : INetwork, IVectorNetwork, IFreezableNetwork
     {
         /// <summary>
         /// Outputs for the input values; one method for <see cref="INetwork"/> and <see cref="IVectorNetwork"/>

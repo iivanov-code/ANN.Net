@@ -26,6 +26,7 @@ namespace ANN.Net.Compact
 
         public CompactTransformer(TransformerNetwork network, CompactOptions options = null)
         {
+            FineTuning.FineTuningGuard.RequireNoAdapters(network);
             options ??= new CompactOptions();
             CheckSupported(network.Settings);
             Precision = options.Precision;

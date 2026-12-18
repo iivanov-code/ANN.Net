@@ -33,6 +33,21 @@ namespace ANN.Net.Serialization
         /// Every layer in order; the last one is the dense output layer unless <see cref="OutputDimension"/> is 0
         /// </summary>
         public List<ConvolutionalLayerDocument> Layers { get; set; } = new List<ConvolutionalLayerDocument>();
+
+        /// <summary>
+        /// Names of the frozen tensors; null when every tensor trains
+        /// </summary>
+        public List<string> FrozenTensors { get; set; }
+
+        /// <summary>
+        /// The LoRA adapters of the dense layers, or null
+        /// </summary>
+        public ANN.Net.Abstractions.Settings.LoraSettings Lora { get; set; }
+
+        /// <summary>
+        /// A and B of every adapted dense layer, in layer order
+        /// </summary>
+        public List<ParametersDocument> LoraTensors { get; set; }
     }
 
     internal enum ConvolutionalLayerType

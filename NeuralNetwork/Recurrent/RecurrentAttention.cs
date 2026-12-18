@@ -70,12 +70,12 @@ namespace ANN.Net.Recurrent
             width = master.width;
             dimension = master.dimension;
             causal = master.causal;
-            queryWeights = master.queryWeights?.Replicate(context);
-            keyWeights = master.keyWeights?.Replicate(context);
-            keyBiases = master.keyBiases?.Replicate(context);
-            scoreVector = master.scoreVector?.Replicate(context);
-            combinationWeights = master.combinationWeights.Replicate(context);
-            combinationBiases = master.combinationBiases.Replicate(context);
+            queryWeights = master.queryWeights?.Replicate(context, "queryWeights");
+            keyWeights = master.keyWeights?.Replicate(context, "keyWeights");
+            keyBiases = master.keyBiases?.Replicate(context, "keyBiases");
+            scoreVector = master.scoreVector?.Replicate(context, "scores");
+            combinationWeights = master.combinationWeights.Replicate(context, "combinationWeights");
+            combinationBiases = master.combinationBiases.Replicate(context, "combinationBiases");
         }
 
         public RecurrentAttention Replicate(ReplicaContext context) => new RecurrentAttention(this, context);

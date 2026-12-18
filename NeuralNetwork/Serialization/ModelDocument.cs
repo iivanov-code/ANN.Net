@@ -47,6 +47,21 @@ namespace ANN.Net.Serialization
         public int Tensors { get; set; }
 
         /// <summary>
+        /// Indexes of the frozen tensors of this model; null when every tensor trains
+        /// </summary>
+        public List<int> FrozenTensors { get; set; }
+
+        /// <summary>
+        /// The LoRA adapters of a transformer, whose tensors are among <see cref="Tensors"/>
+        /// </summary>
+        public ANN.Net.Abstractions.Settings.LoraSettings Lora { get; set; }
+
+        /// <summary>
+        /// The bottleneck adapters of a transformer, whose tensors are among <see cref="Tensors"/>
+        /// </summary>
+        public ANN.Net.Abstractions.Settings.AdapterSettings Adapters { get; set; }
+
+        /// <summary>
         /// The parts of a language model
         /// </summary>
         public ModelDocument TokenizerModel { get; set; }

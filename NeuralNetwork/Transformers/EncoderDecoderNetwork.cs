@@ -15,7 +15,7 @@ namespace ANN.Net.Transformers
     /// a final normalization and an output projection
     /// </summary>
     [Serializable]
-    internal sealed class EncoderDecoderNetwork : IEncoderDecoderNetwork, ITrainingMode
+    internal sealed partial class EncoderDecoderNetwork : IEncoderDecoderNetwork, ITrainingMode
     {
         private const double LOG_EPSILON = 1e-7;
 
@@ -80,14 +80,16 @@ namespace ANN.Net.Transformers
             this.settings = master.settings;
             this.mode = master.mode;
             this.Optimizers = new List<LearningRateOptimizer>();
-            this.sourceProjection = master.sourceProjection.Replicate(context);
-            this.decoderInputProjection = master.decoderInputProjection.Replicate(context);
+            this.sourceProjection = context.Named("encoder", () => context.Named("embedding", () => master.sourceProjection.Replicate(context)));
+            this.decoderInputProjection = context.Named("decoder", () => context.Named("embedding", () => master.decoderInputProjection.Replicate(context)));
             this.positionalEncodings = master.positionalEncodings;
-            this.encoderBlocks = master.encoderBlocks.Select(x => x.Replicate(context)).ToList();
-            this.memoryNormalization = master.memoryNormalization.Replicate(context);
-            this.decoderBlocks = master.decoderBlocks.Select(x => x.Replicate(context)).ToList();
-            this.outputNormalization = master.outputNormalization.Replicate(context);
-            this.outputProjection = master.outputProjection.Replicate(context);
+            this.encoderBlocks = context.Named("encoder", () => context.Named("blocks", () => master.encoderBlocks.Select((x, i) =>
+                context.Named(i.ToString(System.Globalization.CultureInfo.InvariantCulture), () => x.Replicate(context))).ToList()));
+            this.memoryNormalization = context.Named("encoder", () => context.Named("finalNorm", () => master.memoryNormalization.Replicate(context)));
+            this.decoderBlocks = context.Named("decoder", () => context.Named("blocks", () => master.decoderBlocks.Select((x, i) =>
+                context.Named(i.ToString(System.Globalization.CultureInfo.InvariantCulture), () => x.Replicate(context))).ToList()));
+            this.outputNormalization = context.Named("finalNorm", () => master.outputNormalization.Replicate(context));
+            this.outputProjection = context.Named("head", () => master.outputProjection.Replicate(context));
         }
 
         internal EncoderDecoderSettings Settings => this.settings;

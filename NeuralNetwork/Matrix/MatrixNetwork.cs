@@ -311,7 +311,8 @@ namespace ANN.Net.Matrix
             {
                 mode = mode
             };
-            replica.Layers.AddRange(Layers.Select(x => x.Replicate(context)));
+            replica.Layers.AddRange(Layers.Select((x, l) => context.Named("layers", () => context.Named(l.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                                                                                         () => x.Replicate(context)))));
             return replica;
         }
 

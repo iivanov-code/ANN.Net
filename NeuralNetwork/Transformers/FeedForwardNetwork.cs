@@ -35,8 +35,8 @@ namespace ANN.Net.Transformers
 
         private FeedForwardNetwork(FeedForwardNetwork master, ReplicaContext context)
         {
-            this.expansion = master.expansion.Replicate(context);
-            this.contraction = master.contraction.Replicate(context);
+            this.expansion = context.Named("expansion", () => master.expansion.Replicate(context));
+            this.contraction = context.Named("contraction", () => master.contraction.Replicate(context));
             this.activation = NetworkUtils.GetActivation(master.ActivationType);
             this.ActivationType = master.ActivationType;
         }

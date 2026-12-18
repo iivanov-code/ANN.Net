@@ -70,10 +70,70 @@ namespace ANN.Net.Optimizers
         public ArrayOptimizer Link(ArrayOptimizer master, Quad[,] values) =>
             Link(master, () => MemoryMarshal.CreateSpan(ref Unsafe.As<byte, Quad>(ref MemoryMarshal.GetArrayDataReference(values)), values.Length));
 
-        private ArrayOptimizer Link(ArrayOptimizer master, TensorValues values)
+        /// <summary>
+        /// <see cref="Link(ArrayOptimizer, Quad[])"/> for a tensor with a name within the current <see cref="Named{T}"/>
+        /// scope; unnamed tensors are numbered within their scope
+        /// </summary>
+        public ArrayOptimizer Link(ArrayOptimizer master, Quad[] values, string name) => Link(master, () => values, name);
+
+        public ArrayOptimizer Link(ArrayOptimizer master, Quad[,] values, string name) =>
+            Link(master, () => MemoryMarshal.CreateSpan(ref Unsafe.As<byte, Quad>(ref MemoryMarshal.GetArrayDataReference(values)), values.Length), name);
+
+        private readonly List<string> names = new List<string>();
+        private readonly HashSet<string> used = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<(string Name, int Count)> scopes = new List<(string, int)>();
+
+        /// <summary>
+        /// While enumerating, the name of every tensor in <see cref="Links"/>: the scopes it was linked in and its own
+        /// name, joined by dots, such as "blocks.0.attention.query.weights"
+        /// </summary>
+        public IReadOnlyList<string> Names => names;
+
+        /// <summary>
+        /// Builds a part of a replica with its tensors named within <paramref name="name"/>; only an enumeration
+        /// records the names
+        /// </summary>
+        public T Named<T>(string name, Func<T> build)
+        {
+            ArgumentNullException.ThrowIfNull(build);
+            if (!enumerating) return build();
+
+            scopes.Add((name, 0));
+            try
+            {
+                return build();
+            }
+            finally
+            {
+                scopes.RemoveAt(scopes.Count - 1);
+            }
+        }
+
+        private string NameOf(string name)
+        {
+            var parts = new List<string>(scopes.Count + 1);
+            foreach (var (scope, _) in scopes) parts.Add(scope);
+            if (name == null && scopes.Count > 0)
+            {
+                var (scope, count) = scopes[^1];
+                scopes[^1] = (scope, count + 1);
+                name = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            parts.Add(name ?? names.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            string full = string.Join(".", parts);
+
+            // a layer that links two tensors of the same name still gives every tensor its own
+            string unique = full;
+            for (int i = 1; !used.Add(unique); i++) unique = $"{full}.{i.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            return unique;
+        }
+
+        private ArrayOptimizer Link(ArrayOptimizer master, TensorValues values, string name = null)
         {
             if (enumerating)
             {
+                names.Add(NameOf(name));
                 links.Add((master, master, values));
                 return master;
             }
@@ -219,6 +279,8 @@ namespace ANN.Net.Optimizers
                 double squared = 0;
                 for (int k = 0; k < contexts[0].Links.Count; k++)
                 {
+                    // frozen tensors take no step, so their gradients do not count
+                    if (contexts[0].Links[k].Master.Frozen) continue;
                     squared += ArrayOptimizer.SquaredAverageNorm(contexts.Select(x => x.Links[k].Collector).ToList(), divisor);
                 }
 

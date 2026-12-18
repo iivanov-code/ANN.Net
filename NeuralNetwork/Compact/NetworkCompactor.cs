@@ -23,6 +23,7 @@ namespace ANN.Net
         public static ICompactNetwork Compact(INetwork network, CompactOptions options = null)
         {
             ArgumentNullException.ThrowIfNull(network);
+            FineTuning.FineTuningGuard.RequireNoAdapters(network);
 
             if (network is ConvolutionalNetwork convolutional)
                 return new CompactConvolutionalNetwork(convolutional, options);
@@ -62,6 +63,7 @@ namespace ANN.Net
         public static ICompactSequenceNetwork CompactSequence(ISequenceNetwork network, CompactOptions options = null)
         {
             ArgumentNullException.ThrowIfNull(network);
+            FineTuning.FineTuningGuard.RequireNoAdapters(network);
 
             if (network is Transformers.TransformerNetwork transformer) return new CompactTransformer(transformer, options);
 

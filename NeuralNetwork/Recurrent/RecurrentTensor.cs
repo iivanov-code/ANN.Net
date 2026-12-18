@@ -27,17 +27,17 @@ namespace ANN.Net.Recurrent
             if (quantizationChannels > 0) optimizer.Quantizable(values, quantizationChannels);
         }
 
-        private RecurrentTensor(RecurrentTensor master, ReplicaContext context)
+        private RecurrentTensor(RecurrentTensor master, ReplicaContext context, string name)
         {
             values = master.values;
             gradients = new Quad[master.values.Length];
-            optimizer = context.Link(master.optimizer, master.values);
+            optimizer = context.Link(master.optimizer, master.values, name);
         }
 
         /// <summary>
         /// Tensor of a training replica: it shares the values and collects its gradients for the batch
         /// </summary>
-        public RecurrentTensor Replicate(ReplicaContext context) => new RecurrentTensor(this, context);
+        public RecurrentTensor Replicate(ReplicaContext context, string name = null) => new RecurrentTensor(this, context, name);
 
         public int Length => values.Length;
 
@@ -47,8 +47,13 @@ namespace ANN.Net.Recurrent
 
         public Span<float> Gradients => MemoryMarshal.Cast<Quad, float>(gradients.AsSpan());
 
+        /// <summary>
+        /// Squared norm of the collected gradient; 0 for a frozen tensor, which takes no step
+        /// </summary>
         public double SquaredGradientNorm()
         {
+            if (optimizer.Frozen) return 0;
+
             double sum = 0;
             foreach (float gradient in Gradients) sum += (double)gradient * gradient;
             return sum;

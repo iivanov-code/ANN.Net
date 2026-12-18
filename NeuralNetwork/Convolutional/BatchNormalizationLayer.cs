@@ -9,7 +9,9 @@ namespace ANN.Net.Convolutional
     /// <summary>
     /// Batch normalization of every channel over its positions (all frames, rows and columns of a volume), followed by an activation. In training mode the mean and
     /// (biased) variance of the current image are used and the running averages are updated with the unbiased variance,
-    /// as in PyTorch with a batch of one; otherwise the running averages are used
+    /// as in PyTorch with a batch of one; otherwise the running averages are used. A frozen layer (scale and shift both
+    /// frozen) always uses its running averages and leaves them as they are, as frozen batch normalization is usually
+    /// kept in evaluation mode for fine-tuning
     /// </summary>
     [Serializable]
     internal sealed class BatchNormalizationLayer : IConvolutionalLayer
@@ -54,8 +56,8 @@ namespace ANN.Net.Convolutional
             Epsilon = master.Epsilon;
             mode = master.mode;
             activation = new Activation(master.ActivationType);
-            Gamma = new Parameters(master.Gamma, context);
-            Beta = new Parameters(master.Beta, context);
+            Gamma = new Parameters(master.Gamma, context, "gamma");
+            Beta = new Parameters(master.Beta, context, "beta");
             RunningMean = master.RunningMean;
             RunningVariance = master.RunningVariance;
 
@@ -104,10 +106,15 @@ namespace ANN.Net.Convolutional
 
         public Quad[] RunningVariance { get; }
 
+        /// <summary>
+        /// Whether the scale and the shift are both frozen, which keeps the layer in evaluation mode
+        /// </summary>
+        public bool Frozen => Gamma.Optimizer.Frozen && Beta.Optimizer.Frozen;
+
         public Quad[] Propagate(Quad[] input)
         {
             int positions = InputShape.Positions;
-            trainedLast = mode.Training;
+            trainedLast = mode.Training && !Frozen;
             normalized = new Quad[input.Length];
             inverseDeviations = new double[InputShape.Channels];
             var outputs = new Quad[input.Length];

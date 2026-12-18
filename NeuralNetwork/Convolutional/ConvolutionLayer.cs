@@ -94,8 +94,8 @@ namespace ANN.Net.Convolutional
             Groups = master.Groups;
             IsThreeDimensional = master.IsThreeDimensional;
             activation = new Activation(master.ActivationType);
-            Weights = new Parameters(master.Weights, context);
-            Biases = master.Biases == null ? null : new Parameters(master.Biases, context);
+            Weights = new Parameters(master.Weights, context, "kernels");
+            Biases = master.Biases == null ? null : new Parameters(master.Biases, context, "biases");
         }
 
         private static string Describe(Triple value, bool threeDimensional) => threeDimensional ? value.ToString() : value.Plane.ToString();

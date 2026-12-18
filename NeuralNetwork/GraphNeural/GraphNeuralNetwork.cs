@@ -67,8 +67,9 @@ namespace ANN.Net.GraphNeural
             this.mode = master.mode;
             this.Optimizers = new List<LearningRateOptimizer>();
             this.activation = NetworkUtils.GetActivation(master.settings.ActivationType);
-            this.layers = master.layers.Select(x => x.Replicate(context)).ToArray();
-            this.outputProjection = master.outputProjection.Replicate(context);
+            this.layers = context.Named("layers", () => master.layers.Select((x, l) => context.Named(l.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                                                                                    () => x.Replicate(context))).ToArray());
+            this.outputProjection = context.Named("head", () => master.outputProjection.Replicate(context));
             this.dropouts = master.dropouts.Select(x => x?.Replicate(context)).ToArray();
         }
 
@@ -81,6 +82,11 @@ namespace ANN.Net.GraphNeural
         /// <summary>
         /// Every trainable tensor and dropout, in a fixed order; see <see cref="ReplicaContext.ForEnumeration"/>
         /// </summary>
+        /// <summary>
+        /// Every trainable tensor: "layers.i..." and "head.weights", "head.biases"
+        /// </summary>
+        public IReadOnlyList<INetworkTensor> Tensors => FineTuning.NetworkTensor.From(this.EnumerateTensors());
+
         internal ReplicaContext EnumerateTensors()
         {
             ReplicaContext context = ReplicaContext.ForEnumeration();

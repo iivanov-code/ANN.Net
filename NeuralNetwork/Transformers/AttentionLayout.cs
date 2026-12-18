@@ -263,7 +263,7 @@ namespace ANN.Net.Transformers
             this.layout = master.layout;
             this.slopes = master.slopes;
             this.table = master.table;
-            if (master.optimizer != null) this.optimizer = context.Link(master.optimizer, master.table);
+            if (master.optimizer != null) this.optimizer = context.Link(master.optimizer, master.table, "table");
         }
 
         public PositionBias Replicate(ReplicaContext context) => new PositionBias(this, context);

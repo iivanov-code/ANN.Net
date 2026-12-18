@@ -128,6 +128,14 @@ namespace ANN.Net.Experts
 
         public long ParameterCount => gate.ParameterCount + experts.Sum(x => x.ParameterCount);
 
+        /// <summary>
+        /// The tensors of the gate and the experts that can be frozen, named "gate..." and "experts.i..."
+        /// </summary>
+        public IReadOnlyList<INetworkTensor> Tensors =>
+            FineTuning.NetworkTensor.Prefixed("gate", gate)
+                      .Concat(experts.SelectMany((x, i) => FineTuning.NetworkTensor.Prefixed("experts." + i.ToString(System.Globalization.CultureInfo.InvariantCulture), x)))
+                      .ToList();
+
         public ICollection<LearningRateOptimizer> Optimizers => optimizers;
 
         public Quad[] Values { get; private set; } = Array.Empty<Quad>();

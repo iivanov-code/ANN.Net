@@ -29,6 +29,7 @@ namespace ANN.Net.Optimizers
         private readonly Quad[] vHat;
         private readonly Quad[] collected;
         private bool received;
+        private bool frozen;
         private uint t = 1;
         private Quad correction1, correction2, nextCorrection1;
 
@@ -93,10 +94,32 @@ namespace ANN.Net.Optimizers
         /// </summary>
         private ArrayOptimizer(ArrayOptimizer master)
         {
+            owner = master;
             Type = master.Type;
             rule = master.rule;
             Length = master.Length;
             collected = new Quad[Length];
+        }
+
+        /// <summary>
+        /// The optimizer a collector gathers gradients for; null for an optimizer that updates its values itself
+        /// </summary>
+        [NonSerialized]
+        private readonly ArrayOptimizer owner;
+
+        /// <summary>
+        /// Whether the values are frozen (fine-tuning): a frozen tensor takes no steps, keeps its optimizer state as it
+        /// is, gets no weight decay and contributes nothing to gradient clipping, while the layers still pass gradients
+        /// through it to the layers before. The collector of a training replica follows the optimizer it collects for
+        /// </summary>
+        public bool Frozen
+        {
+            get => owner?.Frozen ?? frozen;
+            set
+            {
+                if (owner != null) throw new InvalidOperationException("Freeze the tensor of the network, not that of a training replica");
+                frozen = value;
+            }
         }
 
         public static ArrayOptimizer Collector(ArrayOptimizer master) => new ArrayOptimizer(master ?? throw new ArgumentNullException(nameof(master)));
@@ -120,7 +143,7 @@ namespace ANN.Net.Optimizers
             // samples are trained one at a time
             bool used = false;
             foreach (ArrayOptimizer collector in collectors) used |= collector.received;
-            if (!used) return;
+            if (!used || Frozen) return;
 
             var means = (Quad[])collectors[0].collected.Clone();
             for (int c = 1; c < collectors.Count; c++) Add(collectors[c].collected, means);
@@ -289,6 +312,7 @@ namespace ANN.Net.Optimizers
         {
             if (gradients.Length != values.Length) throw new ArgumentException("Every value needs a gradient", nameof(gradients));
             if (start < 0 || start + values.Length > Length) throw new ArgumentOutOfRangeException(nameof(start));
+            if (Frozen) return;
 
             if (collected != null)
             {
@@ -422,6 +446,7 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public Quad Calculate(int index, Quad gradient, Quad weight)
         {
+            if (Frozen) return weight;
             if (collected != null)
             {
                 collected[index] += gradient;
@@ -500,7 +525,7 @@ namespace ANN.Net.Optimizers
         /// </summary>
         public void Advance()
         {
-            if (collected != null) return;
+            if (collected != null || Frozen) return;
 
             t++;
             Prepare();

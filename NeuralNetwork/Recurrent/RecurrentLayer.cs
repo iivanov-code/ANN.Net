@@ -39,8 +39,8 @@ namespace ANN.Net.Recurrent
             HiddenSize = master.HiddenSize;
             Columns = master.Columns;
             HasCell = master.HasCell;
-            Weights = master.Weights.Replicate(context);
-            Biases = master.Biases.Replicate(context);
+            Weights = master.Weights.Replicate(context, "weights");
+            Biases = master.Biases.Replicate(context, "biases");
         }
 
         public int InputSize { get; }

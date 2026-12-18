@@ -57,6 +57,21 @@ namespace ANN.Net.Serialization
 
         public List<float[]> MasterWeights { get; set; }
 
+        /// <summary>
+        /// Names of the frozen tensors of a matrix network; null when every tensor trains
+        /// </summary>
+        public List<string> FrozenTensors { get; set; }
+
+        /// <summary>
+        /// The LoRA adapters of a matrix network, or null
+        /// </summary>
+        public LoraSettings Lora { get; set; }
+
+        /// <summary>
+        /// A and B of every adapted layer of a matrix network, in layer order
+        /// </summary>
+        public List<ParametersDocument> LoraTensors { get; set; }
+
         public List<int> InputLayer { get; set; } = new List<int>();
 
         public List<List<int>> HiddenLayers { get; set; } = new List<List<int>>();

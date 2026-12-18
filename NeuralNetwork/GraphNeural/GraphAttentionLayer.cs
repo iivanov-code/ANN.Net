@@ -56,8 +56,8 @@ namespace ANN.Net.GraphNeural
             this.projection = master.projection.Replicate(context);
             this.sourceWeights = master.sourceWeights;
             this.targetWeights = master.targetWeights;
-            this.sourceOptimizer = context.Link(master.sourceOptimizer, master.sourceWeights);
-            this.targetOptimizer = context.Link(master.targetOptimizer, master.targetWeights);
+            this.sourceOptimizer = context.Link(master.sourceOptimizer, master.sourceWeights, "sourceAttention");
+            this.targetOptimizer = context.Link(master.targetOptimizer, master.targetWeights, "targetAttention");
         }
 
         public IGraphLayer Replicate(ReplicaContext context) => new GraphAttentionLayer(this, context);

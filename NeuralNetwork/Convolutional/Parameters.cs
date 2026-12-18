@@ -31,10 +31,11 @@ namespace ANN.Net.Convolutional
         /// <summary>
         /// The values of <paramref name="master"/> with a collector in place of its optimizer
         /// </summary>
-        public Parameters(Parameters master, ReplicaContext context)
+        /// <param name="name">Name of the tensor within its layer; unnamed tensors are numbered</param>
+        public Parameters(Parameters master, ReplicaContext context, string name = null)
         {
             Values = master.Values;
-            Optimizer = context.Link(master.Optimizer, master.Values);
+            Optimizer = context.Link(master.Optimizer, master.Values, name);
         }
 
         public Quad[] Values { get; }

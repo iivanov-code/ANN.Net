@@ -24,7 +24,10 @@ namespace ANN.Net.Serialization
                 ShouldNormalize = network.ShouldNormalize,
                 OutputApplySoftMax = network.OutputApplySoftMax,
                 SoftMaxType = network.SoftMaxType,
-                MinMaxValues = network.MinMaxValues?.Select(x => new[] { (float)x.Item1, (float)x.Item2 }).ToList()
+                MinMaxValues = network.MinMaxValues?.Select(x => new[] { (float)x.Item1, (float)x.Item2 }).ToList(),
+                FrozenTensors = FineTuning.NetworkTensor.FrozenNames(network),
+                Lora = network.Lora,
+                LoraTensors = FineTuning.LoraPersistence.Save(network.LoraTargetsOf(LoraTargets.All))
             };
 
             List<MatrixLayer> layers = network.Layers;
@@ -105,6 +108,16 @@ namespace ANN.Net.Serialization
             }
 
             return document;
+        }
+
+        /// <summary>
+        /// Gives a loaded matrix network its saved LoRA adapters and frozen tensors
+        /// </summary>
+        public static MatrixNetwork RestoreFineTuning(MatrixNetwork network, NetworkDocument document)
+        {
+            FineTuning.LoraPersistence.Restore(network, document.Lora, document.LoraTensors, () => network.LoraTargetsOf(LoraTargets.All));
+            FineTuning.NetworkTensor.RestoreFrozen(network, document.FrozenTensors ?? new List<string>());
+            return network;
         }
 
         /// <summary>

@@ -25,6 +25,9 @@ namespace ANN.Net.Transformers
         private readonly Utils.Dropout selfAttentionDropout;
         private readonly Utils.Dropout crossAttentionDropout;
         private readonly Utils.Dropout feedForwardDropout;
+        private FineTuning.BottleneckAdapter selfAttentionAdapter;
+        private FineTuning.BottleneckAdapter crossAttentionAdapter;
+        private FineTuning.BottleneckAdapter feedForwardAdapter;
 
         public TransformerDecoderBlock(int modelDimension,
                                        int headsCount,
@@ -62,16 +65,29 @@ namespace ANN.Net.Transformers
 
         private TransformerDecoderBlock(TransformerDecoderBlock master, ReplicaContext context)
         {
-            this.selfAttentionNormalization = master.selfAttentionNormalization.Replicate(context);
-            this.selfAttention = master.selfAttention.Replicate(context);
-            this.crossAttentionNormalization = master.crossAttentionNormalization.Replicate(context);
-            this.crossAttention = master.crossAttention.Replicate(context);
-            this.feedForwardNormalization = master.feedForwardNormalization.Replicate(context);
-            this.feedForward = master.feedForward.Replicate(context);
+            this.selfAttentionNormalization = context.Named("selfAttentionNorm", () => master.selfAttentionNormalization.Replicate(context));
+            this.selfAttention = context.Named("selfAttention", () => master.selfAttention.Replicate(context));
+            this.crossAttentionNormalization = context.Named("crossAttentionNorm", () => master.crossAttentionNormalization.Replicate(context));
+            this.crossAttention = context.Named("crossAttention", () => master.crossAttention.Replicate(context));
+            this.feedForwardNormalization = context.Named("feedForwardNorm", () => master.feedForwardNormalization.Replicate(context));
+            this.feedForward = context.Named("feedForward", () => master.feedForward.Replicate(context));
             this.mode = master.mode;
             this.selfAttentionDropout = master.selfAttentionDropout?.Replicate(context);
             this.crossAttentionDropout = master.crossAttentionDropout?.Replicate(context);
             this.feedForwardDropout = master.feedForwardDropout?.Replicate(context);
+            this.selfAttentionAdapter = context.Named("attentionAdapter", () => master.selfAttentionAdapter?.Replicate(context));
+            this.crossAttentionAdapter = context.Named("crossAttentionAdapter", () => master.crossAttentionAdapter?.Replicate(context));
+            this.feedForwardAdapter = context.Named("feedForwardAdapter", () => master.feedForwardAdapter?.Replicate(context));
+        }
+
+        /// <summary>
+        /// Bottleneck adapters on the outputs of the self-attention, the cross-attention and the feed-forward network,
+        /// each null when there is none
+        /// </summary>
+        internal (FineTuning.BottleneckAdapter SelfAttention, FineTuning.BottleneckAdapter CrossAttention, FineTuning.BottleneckAdapter FeedForward) Adapters
+        {
+            get => (this.selfAttentionAdapter, this.crossAttentionAdapter, this.feedForwardAdapter);
+            set => (this.selfAttentionAdapter, this.crossAttentionAdapter, this.feedForwardAdapter) = value;
         }
 
         public TransformerDecoderBlock Replicate(ReplicaContext context) => new TransformerDecoderBlock(this, context);
@@ -91,14 +107,17 @@ namespace ANN.Net.Transformers
         public Quad[][] Propagate(Quad[][] inputs, Quad[][] memory)
         {
             Quad[][] attended = this.selfAttention.Propagate(this.selfAttentionNormalization.Propagate(inputs));
+            if (this.selfAttentionAdapter != null) attended = this.selfAttentionAdapter.Propagate(attended);
             if (this.selfAttentionDropout != null) attended = this.selfAttentionDropout.Apply(attended, this.mode.Training);
             Quad[][] residual = TransformerUtils.SequenceSum(inputs, attended);
 
             Quad[][] crossed = this.crossAttention.Propagate(this.crossAttentionNormalization.Propagate(residual), memory);
+            if (this.crossAttentionAdapter != null) crossed = this.crossAttentionAdapter.Propagate(crossed);
             if (this.crossAttentionDropout != null) crossed = this.crossAttentionDropout.Apply(crossed, this.mode.Training);
             Quad[][] crossResidual = TransformerUtils.SequenceSum(residual, crossed);
 
             Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(crossResidual));
+            if (this.feedForwardAdapter != null) transformed = this.feedForwardAdapter.Propagate(transformed);
             if (this.feedForwardDropout != null) transformed = this.feedForwardDropout.Apply(transformed, this.mode.Training);
             return TransformerUtils.SequenceSum(crossResidual, transformed);
         }
@@ -110,14 +129,17 @@ namespace ANN.Net.Transformers
         public Quad[][] Backpropagate(Quad[][] outputGradients, out Quad[][] memoryGradients)
         {
             Quad[][] transformedGradients = this.feedForwardDropout?.Backpropagate(outputGradients) ?? outputGradients;
+            if (this.feedForwardAdapter != null) transformedGradients = this.feedForwardAdapter.Backpropagate(transformedGradients);
             Quad[][] feedForwardGradients = this.feedForwardNormalization.Backpropagate(this.feedForward.Backpropagate(transformedGradients));
             Quad[][] crossResidualGradients = TransformerUtils.SequenceSum(outputGradients, feedForwardGradients);
 
             Quad[][] crossedGradients = this.crossAttentionDropout?.Backpropagate(crossResidualGradients) ?? crossResidualGradients;
+            if (this.crossAttentionAdapter != null) crossedGradients = this.crossAttentionAdapter.Backpropagate(crossedGradients);
             Quad[][] queryGradients = this.crossAttention.Backpropagate(crossedGradients, out memoryGradients);
             Quad[][] residualGradients = TransformerUtils.SequenceSum(crossResidualGradients, this.crossAttentionNormalization.Backpropagate(queryGradients));
 
             Quad[][] attendedGradients = this.selfAttentionDropout?.Backpropagate(residualGradients) ?? residualGradients;
+            if (this.selfAttentionAdapter != null) attendedGradients = this.selfAttentionAdapter.Backpropagate(attendedGradients);
             Quad[][] attentionGradients = this.selfAttentionNormalization.Backpropagate(this.selfAttention.Backpropagate(attendedGradients));
             return TransformerUtils.SequenceSum(residualGradients, attentionGradients);
         }
@@ -128,14 +150,27 @@ namespace ANN.Net.Transformers
         /// </summary>
         public Quad[] Step(Quad[] input, AttentionCache selfCache, AttentionCache memoryCache)
         {
-            Quad[] attended = this.selfAttention.Step(this.selfAttentionNormalization.Propagate(new[] { input })[0], selfCache, selfAttention: true);
-            Quad[][] residual = TransformerUtils.SequenceSum(new[] { input }, new[] { attended });
+            // nothing is dropped, also not on the path of a LoRA adapter
+            bool training = this.mode.Training;
+            this.mode.Training = false;
+            try
+            {
+                Quad[] attended = this.selfAttention.Step(this.selfAttentionNormalization.Propagate(new[] { input })[0], selfCache, selfAttention: true);
+                if (this.selfAttentionAdapter != null) attended = this.selfAttentionAdapter.Propagate(new[] { attended })[0];
+                Quad[][] residual = TransformerUtils.SequenceSum(new[] { input }, new[] { attended });
 
-            Quad[] crossed = this.crossAttention.Step(this.crossAttentionNormalization.Propagate(residual)[0], memoryCache, selfAttention: false);
-            Quad[][] crossResidual = TransformerUtils.SequenceSum(residual, new[] { crossed });
+                Quad[] crossed = this.crossAttention.Step(this.crossAttentionNormalization.Propagate(residual)[0], memoryCache, selfAttention: false);
+                if (this.crossAttentionAdapter != null) crossed = this.crossAttentionAdapter.Propagate(new[] { crossed })[0];
+                Quad[][] crossResidual = TransformerUtils.SequenceSum(residual, new[] { crossed });
 
-            Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(crossResidual));
-            return TransformerUtils.SequenceSum(crossResidual, transformed)[0];
+                Quad[][] transformed = this.feedForward.Propagate(this.feedForwardNormalization.Propagate(crossResidual));
+                if (this.feedForwardAdapter != null) transformed = this.feedForwardAdapter.Propagate(transformed);
+                return TransformerUtils.SequenceSum(crossResidual, transformed)[0];
+            }
+            finally
+            {
+                this.mode.Training = training;
+            }
         }
     }
 }

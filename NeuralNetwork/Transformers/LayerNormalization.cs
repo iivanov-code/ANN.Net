@@ -44,8 +44,8 @@ namespace ANN.Net.Transformers
         {
             this.gains = master.gains;
             this.offsets = master.offsets;
-            this.gainOptimizer = context.Link(master.gainOptimizer, master.gains);
-            this.offsetOptimizer = context.Link(master.offsetOptimizer, master.offsets);
+            this.gainOptimizer = context.Link(master.gainOptimizer, master.gains, "gains");
+            this.offsetOptimizer = context.Link(master.offsetOptimizer, master.offsets, "offsets");
         }
 
         public LayerNormalization Replicate(ReplicaContext context) => new LayerNormalization(this, context);

@@ -79,11 +79,12 @@ namespace ANN.Net.Transformers
             this.settings = master.settings;
             this.mode = master.mode;
             this.Optimizers = new List<LearningRateOptimizer>();
-            this.inputProjection = master.inputProjection.Replicate(context);
+            this.inputProjection = context.Named("embedding", () => master.inputProjection.Replicate(context));
             this.positionalEncodings = master.positionalEncodings;
-            this.blocks = master.blocks.Select(x => x.Replicate(context)).ToList();
-            this.outputNormalization = master.outputNormalization.Replicate(context);
-            this.outputProjection = master.outputProjection.Replicate(context);
+            this.blocks = context.Named("blocks", () => master.blocks.Select((x, i) => context.Named(i.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                                                                                                    () => x.Replicate(context))).ToList());
+            this.outputNormalization = context.Named("finalNorm", () => master.outputNormalization.Replicate(context));
+            this.outputProjection = context.Named("head", () => master.outputProjection.Replicate(context));
         }
 
         private BatchTrainer<TransformerNetwork> trainer;
