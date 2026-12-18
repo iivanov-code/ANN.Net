@@ -25,7 +25,7 @@ namespace ANN.Net.LossFunctions
 
         /// <summary>
         /// r + γ max Q(s', a') of every transition, with the values of <paramref name="network"/>; r alone when the
-        /// episode ended
+        /// episode ended. An n-step transition (<see cref="Transition.Steps"/>) discounts by γ^n
         /// </summary>
         public Quad[] Targets(IVectorNetwork network, IReadOnlyList<Transition> transitions)
         {
@@ -37,7 +37,7 @@ namespace ANN.Net.LossFunctions
             {
                 Transition transition = transitions[i] ?? throw new ArgumentException("Every transition must be given", nameof(transitions));
                 double target = transition.Reward;
-                if (transition.NextState != null) target += Discount * (double)network.Propagate(transition.NextState).Max();
+                if (transition.NextState != null) target += Math.Pow(Discount, Math.Max(1, transition.Steps)) * (double)network.Propagate(transition.NextState).Max();
                 targets[i] = (Quad)target;
             }
 
