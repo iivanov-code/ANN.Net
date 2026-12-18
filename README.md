@@ -1122,6 +1122,8 @@ ModelSerializer.Save(transformer, stream);               // LoadSequence: transf
 ModelSerializer.Save(encoderDecoder, stream);            // LoadEncoderDecoder
 ModelSerializer.Save(word2Vec, stream);                  // LoadEmbeddings
 ModelSerializer.Save(tokenizer, stream);                 // LoadTokenizer
+ModelSerializer.Save(gan, stream);                       // LoadGan: both networks (see "Generative models")
+ModelSerializer.Save(diffusionModel, stream);            // LoadDiffusion: the denoiser and its schedule
 ```
 
 A file is a short JSON header with the settings, followed by every weight array in binary form with its learning rate
@@ -1847,6 +1849,220 @@ The tests check the gradients against finite differences, that only the chosen e
 send two regions of the input with different rules to different experts (99% of the inputs go to an expert of their
 own region), and that load balancing spreads the inputs again when the gate starts out sending all of them to one
 expert (that expert's share falls from 100% to 39%).
+
+## Generative models: GANs and diffusion
+
+Besides variational autoencoders (see "Variational autoencoders" above), the library builds two families of
+generative models from its matrix and convolutional networks: generative adversarial networks and denoising diffusion
+models. Both draw their random numbers from a seed of their own, train on whole batches with the networks' optimizers
+(on all processors for matrix and convolutional networks), and save and load with `ModelSerializer`.
+
+### Generative adversarial networks
+
+A GAN (Goodfellow et al. 2014) trains a generator, which turns random latent vectors into samples, against a
+discriminator, which learns to tell generated samples from real ones. `NetworkFactory.BuildGan` takes both networks:
+the generator reads `LatentSize` values (its input size) and gives a sample, the discriminator reads a sample and gives
+one raw score, so its output layer has one neuron with the identity activation. A DCGAN for 28 × 28 images:
+
+```csharp
+IConvolutionalNetwork generator = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+{
+    InputChannels = 64, InputHeight = 1, InputWidth = 1,                            // the latent vector
+    Layers =
+    {
+        new DenseLayerSettings { NeuronsCount = 64 * 7 * 7, ActivationType = ActivationTypes.RELU },
+        new ReshapeLayerSettings(64, 7, 7),
+        new TransposedConvolutionLayerSettings { Filters = 32, KernelSize = 4, Stride = 2, Padding = 1 },          // 14 × 14
+        new BatchNormalizationLayerSettings { ActivationType = ActivationTypes.RELU },
+        new TransposedConvolutionLayerSettings { Filters = 1, KernelSize = 4, Stride = 2, Padding = 1,
+                                                 ActivationType = ActivationTypes.HyperbolicTangens },          // 28 × 28 in [-1, 1]
+    },
+    OutputDimension = 0,
+    OptimizerType = OptimizerTypes.Adam,
+});
+IConvolutionalNetwork discriminator = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+{
+    InputChannels = 1, InputHeight = 28, InputWidth = 28,
+    Layers =
+    {
+        new ConvolutionLayerSettings { Filters = 32, KernelSize = 4, Stride = 2, Padding = 1, ActivationType = ActivationTypes.LeakyRELU },
+        new ConvolutionLayerSettings { Filters = 64, KernelSize = 4, Stride = 2, Padding = 1, ActivationType = ActivationTypes.LeakyRELU },
+    },
+    OutputDimension = 1,                                                            // one score, identity activation
+    OptimizerType = OptimizerTypes.Adam,
+});
+
+IGenerativeAdversarialNetwork gan = NetworkFactory.BuildGan(new GanSettings
+{
+    Generator = generator,
+    Discriminator = discriminator,
+    LossType = GanLossType.NonSaturating,          // the default
+    LatentDistribution = LatentDistribution.Normal,
+    GeneratorLearningRate = 0.0001f,               // two time-scale update rule: separate rates (and optimizers)
+    DiscriminatorLearningRate = 0.0004f,
+    DiscriminatorSteps = 1,                        // discriminator steps per generator step
+    RealLabelSmoothing = 0.1f,                     // real samples are labelled 0.9
+    Seed = 1,
+});
+
+IReadOnlyList<GanEpochResult> history = gan.Fit(images, new GanTrainingOptions
+{
+    Epochs = 20,
+    BatchSize = 64,
+    EpochCompleted = epoch =>
+    {
+        Console.WriteLine($"{epoch.Epoch}: D {epoch.DiscriminatorLoss}, G {epoch.GeneratorLoss}");
+        return true;                               // false stops training
+    },
+});
+
+Quad[][] fakes = gan.Generate(16);                 // from new latent vectors
+Quad[] image = gan.Generate(gan.SampleLatent());   // or from a latent vector of your own
+Quad score = gan.Discriminate(image);              // the raw output of the discriminator
+```
+
+`Fit` makes every batch a discriminator step and every `DiscriminatorSteps`-th one is followed by a generator step on as
+many samples; `TrainDiscriminator(real)` and `TrainGenerator(count)` are the single steps for loops of your own, and
+both return the loss before the step. A discriminator step trains on the real batch and as many generated samples
+together, with the generator unchanged. A generator step passes every generated sample through a training replica of
+the discriminator that shares its weights but only collects gradients, which are thrown away: the gradient of the
+generator loss with respect to the sample reaches the generator, and the discriminator's weights, optimizer moments and
+step counts and its batch normalization averages stay exactly as they were. That is why the discriminator must be a
+matrix or convolutional network (or a nested network of those); the generator can be any vector network. Generating,
+discriminating and sampling use the networks in their current training mode, so set `Training = false` on networks
+with dropout or batch normalization before generating for inference.
+
+The losses (d is the raw score of the discriminator):
+
+| `GanLossType` | Discriminator | Generator |
+| --- | --- | --- |
+| `NonSaturating` (default) | softplus(−d_real) + softplus(d_fake), the binary cross entropy of logits | −ln σ(d_fake) |
+| `Minimax` | as `NonSaturating` | ln(1 − σ(d_fake)), the original game, whose gradient vanishes early |
+| `LeastSquares` | ½ (d_real − 1)² + ½ d_fake² | ½ (d_fake − 1)² |
+| `Hinge` | max(0, 1 − d_real) + max(0, 1 + d_fake) | −d_fake |
+| `Wasserstein` | d_fake − d_real, weights clipped to ±`WeightClip` after every step | −d_fake |
+
+Each term is the mean over its samples. Label smoothing replaces the real label 1 by 1 − smoothing in the first three
+losses. For the Wasserstein GAN use several critic steps per generator step (`DiscriminatorSteps = 5`) and RMSprop. The
+gradient penalty of WGAN-GP is not available: it needs the gradient of the critic's input gradient with respect to its
+weights (double backpropagation), which the networks do not compute.
+
+A conditional GAN (Mirza and Osindero 2014) sets `Classes`: the generator then reads the latent vector followed by the
+one-hot label (its input size is `LatentSize + Classes`), and the discriminator the sample followed by the label, every
+one-hot value once for a vector, or as a whole extra channel of a convolutional discriminator whose input has `Classes`
+more channels than the images:
+
+```csharp
+IGenerativeAdversarialNetwork conditional = NetworkFactory.BuildGan(new GanSettings
+{
+    Generator = generator,                          // InputChannels = 64 + 10
+    Discriminator = discriminator,                  // InputChannels = 1 + 10, every label value fills a 28 × 28 channel
+    Classes = 10,
+});
+conditional.Fit(images, new GanTrainingOptions { Epochs = 20 }, labels);   // labels: 0 to 9, one per image
+Quad[][] sevens = conditional.Generate(8, label: 7);
+```
+
+```csharp
+ModelSerializer.Save(gan, "gan.annm", new SaveOptions { OptimizerState = true });
+IGenerativeAdversarialNetwork resumed = ModelSerializer.LoadGan("gan.annm");
+```
+
+The file holds both networks, the settings and the position of the random numbers, so with `OptimizerState` the loaded
+GAN generates and trains on exactly like the saved one. The tests compare the generator and discriminator steps of
+every loss (with label smoothing, and conditional) with finite differences through the discriminator, check that the
+generator steps leave the discriminator's weights and optimizer state untouched and the discriminator steps the
+generator's, that the gradient through a convolutional discriminator with batch normalization matches finite
+differences, that a Wasserstein critic stays clipped, and that a GAN learns N(2, 0.5²) from a generator starting far
+from it (mean within 0.2, deviation within 0.15, the discriminator loss near 2 ln 2 at the end), in about a second.
+
+### Diffusion models
+
+A denoising diffusion model (DDPM, Ho et al. 2020) adds Gaussian noise to the data over T steps,
+x_t = √ᾱ_t x₀ + √(1 − ᾱ_t) ε, and trains a denoiser to predict the noise ε from x_t and t; sampling starts from pure noise
+and removes it step by step. `NetworkFactory.BuildDiffusion` wraps a denoiser that reads the noisy sample followed by
+the sinusoidal embedding of the step (`TimeEmbeddingSize` values) and gives the prediction, as many values as the
+sample:
+
+```csharp
+IMatrixNetwork denoiser = NetworkFactory.BuildMatrixFFN(new NetworkSettings
+{
+    InputSettings = new InputLayerSettings { NeuronsCount = 2 + 16, HasBiasNeuron = true, ActivationType = ActivationTypes.Identity },
+    OutputSettings = new OutputLayerSettings { NeuronsCount = 2, ActivationType = ActivationTypes.Identity, OptimizerType = OptimizerTypes.Adam },
+    LossType = LossFunctionTypes.MeanSquared,
+},
+new RecurrentLayerSettings { NeuronsCount = 64, LayersCount = 3, ActivationType = ActivationTypes.SWISH, HasBiasNeuron = true, OptimizerType = OptimizerTypes.Adam });
+
+IDiffusionModel model = NetworkFactory.BuildDiffusion(new DiffusionSettings
+{
+    Denoiser = denoiser,                          // 2 values of the sample + 16 of the step -> 2
+    Steps = 1000,
+    Schedule = NoiseScheduleType.Linear,          // β from BetaStart 10⁻⁴ to BetaEnd 0.02; or Cosine (Nichol and Dhariwal)
+    TimeEmbeddingSize = 16,
+    Prediction = DiffusionPrediction.Noise,       // ε; or Velocity (v = √ᾱ ε − √(1 − ᾱ) x₀) or Sample (x₀)
+    Seed = 1,
+});
+foreach (LearningRateOptimizer optimizer in denoiser.Optimizers) optimizer.LearningRate = 0.001f;
+
+IReadOnlyList<DiffusionEpochResult> history = model.Fit(points, new DiffusionTrainingOptions { Epochs = 200, BatchSize = 128 });
+
+Quad[][] samples = model.Sample(500);                       // DDPM: ancestral sampling over all 1000 steps
+Quad[][] quick = model.SampleDdim(500, steps: 50, eta: 0);  // DDIM: 50 steps, deterministic for η = 0
+```
+
+Every training step (`TrainBatch`, which `Fit` calls once per batch) draws a step t uniformly and a noise ε for every
+sample and minimises the mean squared error of the prediction. `model.Schedule` gives β, α, ᾱ and the posterior
+variances β̃_t = β_t (1 − ᾱ_(t−1)) / (1 − ᾱ_t) of every step; `AddNoise` draws from q(x_t | x₀) and `PredictNoise`
+returns the denoiser's ε for x_t (converted from v or x₀). DDPM samples x_(t−1) from the posterior mean of the
+predicted x̂₀ with the variance β̃_t; DDIM (Song et al. 2021) visits `steps` evenly spaced steps ending at the last,
+with η between 0 (deterministic) and 1 (as much noise as DDPM: η 1 over every step is DDPM exactly). `SampleClip`
+clips x̂₀ while sampling, as for images scaled to [−1, 1]; set it with the cosine schedule, whose last β of 0.999 makes
+the first sampling steps divide by small numbers. With a short schedule raise `BetaEnd` so that ᾱ_T is still near 0
+(for example 0.2 for 50 steps). v-prediction gives DDIM with few steps a better estimate of x₀ at high noise.
+
+For images, use a convolutional denoiser whose output is the image (`OutputDimension = 0`): every value of the step
+embedding (and of the label) becomes a constant extra input channel, so its input has `TimeEmbeddingSize` (+ `Classes`)
+more channels than the images and its convolutions see the step everywhere:
+
+```csharp
+IConvolutionalNetwork imageDenoiser = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+{
+    InputChannels = 1 + 16, InputHeight = 28, InputWidth = 28,       // the noisy image and 16 channels of the step
+    Layers =
+    {
+        new ConvolutionLayerSettings { Filters = 64, KernelSize = 3, Padding = 1, ActivationType = ActivationTypes.SWISH },
+        new ConvolutionLayerSettings { Filters = 64, KernelSize = 3, Padding = 2, Dilation = 2, ActivationType = ActivationTypes.SWISH },
+        new ConvolutionLayerSettings { Filters = 1, KernelSize = 3, Padding = 1, ActivationType = ActivationTypes.Identity },
+    },
+    OutputDimension = 0,                                             // the 784 values of the predicted noise
+    OptimizerType = OptimizerTypes.Adam,
+});
+```
+
+The convolutional networks of the library are chains of layers without skip connections across resolutions, so a
+U-Net cannot be built yet; denoisers that keep the resolution (with dilated convolutions to see further, or residual
+blocks) work.
+
+A conditional model sets `Classes`; the denoiser then also reads the one-hot label. Training drops the label with the
+probability `ConditionDropout` (0.1), so the same denoiser learns the unconditional prediction too, and sampling with a
+label and a guidance scale w uses classifier-free guidance (Ho and Salimans 2022), ε = ε_uncond + w (ε_cond − ε_uncond):
+
+```csharp
+model.Fit(images, new DiffusionTrainingOptions { Epochs = 50 }, labels);
+Quad[][] threes = model.SampleDdim(16, steps: 50, label: 3, guidanceScale: 3);
+Quad[][] any = model.Sample(16);                             // no label: the unconditional prediction
+
+ModelSerializer.Save(model, "diffusion.annm", new SaveOptions { OptimizerState = true });
+IDiffusionModel loaded = ModelSerializer.LoadDiffusion("diffusion.annm");
+```
+
+The file holds the denoiser, the schedule and conditioning settings and the position of the random numbers. The tests
+check the linear and cosine schedules against their closed forms, the moments of the forward noising, that with the
+exact noise of a single point DDPM and DDIM (also stochastic) give back that point, that with the exact noise
+predictor of a Gaussian both sample its mean and deviation, that DDIM with η 1 over every step equals DDPM, the
+conversions from v and x₀ and the guidance formula, that ε- and v-prediction models learn N(2, 0.5²) (DDPM samples
+within 0.15 of the mean and 0.1 of the deviation, about a second each), that guidance follows the label of a two-class
+mixture, and that a convolutional denoiser trains, samples and saves and loads with its optimizer state.
 
 ## Restricted Boltzmann machines
 

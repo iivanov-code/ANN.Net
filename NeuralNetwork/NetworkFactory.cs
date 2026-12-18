@@ -180,6 +180,24 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Builds a generative adversarial network from a generator and a discriminator; see
+        /// <see cref="IGenerativeAdversarialNetwork"/>. The discriminator must be a matrix or convolutional network (or a
+        /// nested network of those), the generator any vector network
+        /// </summary>
+        public static IGenerativeAdversarialNetwork BuildGan(GanSettings settings)
+        {
+            return new Generative.GenerativeAdversarialNetwork(settings);
+        }
+
+        /// <summary>
+        /// Builds a denoising diffusion model around a denoiser network; see <see cref="IDiffusionModel"/>
+        /// </summary>
+        public static IDiffusionModel BuildDiffusion(DiffusionSettings settings)
+        {
+            return new Generative.DiffusionModel(settings);
+        }
+
+        /// <summary>
         /// The network as a vector network for a node of a nested network. Networks of <see cref="BuildFFN(NetworkSettings, RecurrentLayerSettings)"/>,
         /// <see cref="BuildMatrixFFN"/>, <see cref="BuildGraph"/>, <see cref="BuildConvolutional"/> and <see cref="BuildNested"/> are vector networks
         /// </summary>

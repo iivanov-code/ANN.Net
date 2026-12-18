@@ -352,7 +352,7 @@ namespace ANN.Net
             Hopfield = hopfield
         };
 
-        private static INetwork FromDocument(NetworkDocument document)
+        internal static INetwork FromDocument(NetworkDocument document)
         {
             if (document == null || !string.Equals(document.Format, FormatName, StringComparison.Ordinal))
                 throw new InvalidDataException("The file is not an ANN.Net network");
