@@ -328,6 +328,7 @@ namespace ANN.Net
 
         private static void CheckBatches<TSample, TOutput>(IDistillationStudent<TSample, TOutput> student, TrainingOptions options)
         {
+            Data.Augmentation.TrainingAugmentation.Reject(options, "Distillation");
             if (Batched(options) && !student.CanTrainBatches)
                 throw new NotSupportedException($"A {student.GetType().Name} trains sample by sample; use a batch size of 1 without gradient clipping");
         }

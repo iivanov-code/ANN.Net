@@ -5,6 +5,7 @@ using System.Linq;
 using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Models;
 using ANN.Net.Abstractions.Settings;
+using ANN.Net.Data.Augmentation;
 using ANN.Net.Evaluation;
 using ANN.Net.Serialization;
 
@@ -33,8 +34,9 @@ namespace ANN.Net
 
             Func<IReadOnlyList<Quad[]>, IReadOnlyList<Quad[]>, BatchOptions, Quad> trainBatch = BatchTrainer(network, options);
             MetricCollector collector = MetricCollector.For(options);
+            TrainingAugmentation augmentation = TrainingAugmentation.For(options);
             return Run(network, training, options, Optimizers(network),
-                       (order, updated) => Epoch(network, inputs, targets, order, options, trainBatch, updated),
+                       (order, updated) => Epoch(network, inputs, targets, order, options, trainBatch, updated, augmentation),
                        validationInputs == null ? null : () => Evaluate(network, validationInputs, validationTargets, options.Accuracy, collector),
                        () => Snapshot(network), Restore<TNetwork>, collector);
         }
@@ -54,15 +56,21 @@ namespace ANN.Net
             CheckSamples(sequences, targets, validationSequences, validationTargets, ref options);
             var (training, validation) = SplitIndexes(sequences.Count, options, validationSequences != null);
             MetricCollector collector = MetricCollector.For(options);
+            TrainingAugmentation augmentation = TrainingAugmentation.For(options);
 
             Quad TrainOne(int i)
             {
-                network.Propagate(sequences[i]);
-                return network.Backpropagate(targets[i]);
+                (Quad[][] sequence, Quad[][] target) = augmentation == null ? (sequences[i], targets[i]) : augmentation.AugmentSequence(sequences[i], targets[i]);
+                network.Propagate(sequence);
+                return network.Backpropagate(target);
             }
 
-            Quad TrainMany(IReadOnlyList<int> batch, BatchOptions batchOptions) => network.TrainBatch(batch.Select(i => sequences[i]).ToArray(), batch.Select(i => targets[i]).ToArray(),
-                                                                                                    batchOptions);
+            Quad TrainMany(IReadOnlyList<int> batch, BatchOptions batchOptions)
+            {
+                Quad[][][] batchSequences = batch.Select(i => sequences[i]).ToArray(), batchTargets = batch.Select(i => targets[i]).ToArray();
+                augmentation?.AugmentSequenceBatch(batchSequences, batchTargets);
+                return network.TrainBatch(batchSequences, batchTargets, batchOptions);
+            }
 
             (Quad, Quad?) Validate() => validationSequences != null
                 ? EvaluateSequences(network, validationSequences, validationTargets, network.Propagate, network.OutputApplySoftMax, options.Accuracy, collector)
@@ -88,6 +96,7 @@ namespace ANN.Net
             if (network == null) throw new ArgumentNullException(nameof(network));
             ArgumentNullException.ThrowIfNull(decoderInputs);
             CheckSamples(sources, targets, validation?.Sources, validation?.Targets, ref options);
+            TrainingAugmentation.Reject(options, nameof(FitEncoderDecoder));
             if (decoderInputs.Count != sources.Count) throw new ArgumentException("Every source needs decoder inputs", nameof(decoderInputs));
             if (validation != null && (validation.Value.DecoderInputs == null || validation.Value.DecoderInputs.Count != validation.Value.Sources.Count))
                 throw new ArgumentException("Every validation source needs decoder inputs", nameof(validation));
@@ -127,6 +136,7 @@ namespace ANN.Net
         {
             if (network == null) throw new ArgumentNullException(nameof(network));
             CheckSamples(graphs, targets, validationGraphs, validationTargets, ref options);
+            TrainingAugmentation.Reject(options, nameof(FitGraphs));
             var (training, split) = SplitIndexes(graphs.Count, options, validationGraphs != null);
             MetricCollector collector = MetricCollector.For(options);
 
@@ -417,7 +427,7 @@ namespace ANN.Net
 
         private static (Quad Loss, Quad? Accuracy) Epoch(INetwork network, IReadOnlyList<Quad[]> inputs, IReadOnlyList<Quad[]> targets, List<int> order,
                                                           TrainingOptions options, Func<IReadOnlyList<Quad[]>, IReadOnlyList<Quad[]>, BatchOptions, Quad> trainBatch,
-                                                          Action updated)
+                                                          Action updated, TrainingAugmentation augmentation = null)
         {
             double loss = 0;
             int correct = 0;
@@ -426,9 +436,10 @@ namespace ANN.Net
             {
                 foreach (int i in order)
                 {
-                    Quad[] outputs = network.Propagate(inputs[i]);
-                    if (options.Accuracy && IsCorrect(outputs, targets[i])) correct++;
-                    loss += (float)network.Backpropagate(targets[i]);
+                    (Quad[] input, Quad[] target) = augmentation == null ? (inputs[i], targets[i]) : augmentation.AugmentSample(inputs[i], targets[i]);
+                    Quad[] outputs = network.Propagate(input);
+                    if (options.Accuracy && IsCorrect(outputs, target)) correct++;
+                    loss += (float)network.Backpropagate(target);
                     updated();
                 }
             }
@@ -444,6 +455,9 @@ namespace ANN.Net
                         batchInputs[k] = inputs[order[start + k]];
                         batchTargets[k] = targets[order[start + k]];
                     }
+
+                    // new draws for every batch, so every epoch sees other versions of the samples
+                    augmentation?.AugmentBatch(batchInputs, batchTargets);
 
                     // the accuracy of the weights before the step, measured on the samples it trains on
                     if (options.Accuracy)

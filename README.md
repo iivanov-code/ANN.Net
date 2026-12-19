@@ -663,6 +663,117 @@ string predicted = classes.Decode(network.Propagate(scaler.Transform(sample)));
 - `DataSplit.TrainTest` and `DataSplit.KFold` give index folds; with `labels`, every class is split on its own so the
   parts keep the class shares. The generic `TrainTest(inputs, targets, ...)` splits both lists together.
 
+## Data augmentation
+
+The `ANN.Net.Data.Augmentation` namespace makes new versions of the training samples every epoch. An
+`AugmentationPipeline` applies its steps in order, each with its probability, from seeded random numbers. Images,
+volumes and signals are flat arrays in the convolutional network's layout (channels × depth × height × width, NCDHW),
+described by a `SampleShape`:
+
+```csharp
+var augmentation = new AugmentationPipeline(new SampleShape(3, 32, 32))   // channels, height, width
+{
+    new HorizontalFlip(),                          // probability 0.5
+    new RandomCrop(padding: 4, PaddingMode.Reflect),
+    new ColorJitter(brightness: 0.2f, contrast: 0.2f, saturation: 0.2f),
+    new Cutout(size: 8),
+    new Mixup(alpha: 0.2f, probability: 0.5f)      // mixes samples of the batch and their targets
+};
+augmentation.Seed = 1;
+
+TrainingResult<IConvolutionalNetwork> result = NetworkTrainer.Fit(cnn, images, oneHotTargets, new TrainingOptions
+{
+    Epochs = 50, BatchSize = 64, Seed = 1, ValidationSplit = 0.1f,
+    Augmentation = augmentation                    // every training batch, never the validation data
+});
+
+Quad[] augmented = augmentation.Apply(image);      // one sample by hand, from the pipeline's own seeded numbers
+```
+
+| Step | What it does | Defaults |
+| --- | --- | --- |
+| `HorizontalFlip`, `VerticalFlip`, `DepthFlip` | mirror columns (the time axis of a signal), rows, or frames | p = 0.5 |
+| `RandomCrop(padding, mode, fill)` | pad height and width, crop the original size at a random place | constant 0, p = 1 |
+| `RandomTranslation(maxFraction, mode, fill)` | move by whole pixels, up to the fraction of each side | constant 0, p = 1 |
+| `RandomResizedCrop(minScale, maxScale, minRatio, maxRatio)` | crop 8–100 % of the area at ratio 3/4–4/3, resize back bilinearly | p = 1 |
+| `RandomRotation90()` | 1–3 quarter turns (half turns for frames that are not square) | p = 0.5 |
+| `RandomRotation(maxDegrees, fill)` | rotate about the centre, bilinear sampling | p = 1 |
+| `GaussianNoise(standardDeviation)` | add normal noise to every value (also of sequences) | p = 1 |
+| `ColorJitter(brightness, contrast, saturation, perChannel)` | scale by factors in [1 − a, 1 + a] | p = 1 |
+| `Cutout(size, holes, fill)` | blank boxes of `size` on every axis, cut off at the border | 1 hole of 0, p = 1 |
+| `RandomErasing(minScale, maxScale, minRatio, maxRatio, fill)` | blank a box of 2–33 % of the area inside the frame; `fill: null` draws normal values | p = 0.5 |
+| `Mixup(alpha)` | blend every sample and its target with a partner, λ ~ Beta(α, α) | α = 0.2, p = 1 |
+| `CutMix(alpha)` | paste a partner's box of about 1 − λ of the positions; targets blended by the share kept | α = 1, p = 1 |
+
+`PaddingMode` is `Constant`, `Reflect`, `Replicate` or `Wrap`. A pipeline without a shape treats every sample as a
+1-D signal of one channel, so noise, flips along the vector and mixup work on plain feature vectors too.
+
+- **Colour on other data**: brightness multiplies, contrast scales about the mean of all values, and saturation scales
+  every channel about the grey value of its position: the luminance 0.299 R + 0.587 G + 0.114 B for three channels,
+  the mean of the channels otherwise, and nothing for one channel. `perChannel: true` draws brightness and contrast for
+  every channel on its own, about its own mean, which suits spectral bands and sensor channels. No values are clamped.
+- **Masks move with images**: with `TargetShape` set (say `new SampleShape(classes, 32, 32)` for segmentation), the
+  geometric steps move the targets the same way and cutmix pastes the partner's mask box. Other targets stay in place;
+  mixup and cutmix blend them into soft labels, which the soft-max cross entropy takes as they are.
+- **Batch steps** (`IBatchAugmentation`) run at their place in the order with one draw per batch; sample steps
+  (`ISampleAugmentation`) draw their probability for every sample. With a batch size of 1, mixup and cutmix have no
+  partner and leave the sample as it is.
+- **Random numbers**: the training loop augments from a generator of its own, seeded by the pipeline's `Seed`, else by
+  `TrainingOptions.Seed`, so the shuffling is the same with and without augmentation, and the same seeds give the same
+  history. Each epoch draws new versions. Augmentation works with `TrainBatch` on several threads, gradient
+  accumulation, schedules and early stopping. Distillation, `FitEncoderDecoder` and `FitGraphs` refuse it rather than
+  ignore it.
+
+### Sequences and tokens
+
+`FitSequences` takes sequence steps, which see every training sequence with its targets:
+
+```csharp
+var augmentation = new AugmentationPipeline
+{
+    new GaussianNoise(0.05f),
+    new TimeMasking(maxWidth: 5, count: 2),       // SpecAugment: stretches of positions set to 0
+    new FeatureMasking(maxWidth: 3),              // the same features set to 0 at every position
+    new RandomTimeShift(maxShift: 2),             // rolls the sequence and per-position targets together
+    new RandomTimeCrop(length: 32)                // a window of 32 positions, with its targets
+};
+NetworkTrainer.FitSequences(transformer, sequences, targets, new TrainingOptions { Epochs = 20, BatchSize = 8, Augmentation = augmentation });
+```
+
+Noise and masking change the inputs only: the targets stay, which suits denoising and robustness but means a sequence
+labeller must still label the masked positions. Shift and crop move targets of one vector per position with their
+positions (a target for the whole sequence is kept), so sequence labelling stays aligned. `RandomTimeShift(wrap:
+false)` pads with zero vectors whose targets are null, which only recurrent networks accept.
+
+Token ids are augmented before they become vectors, with a `TokenAugmentationPipeline`. A `TokenSequence` carries
+per-token labels that move with their tokens, the original position of every token (`Sources`, -1 for inserted ones)
+and the tokens chosen by masking:
+
+```csharp
+var tokens = new TokenAugmentationPipeline
+{
+    new TokenMasking(maskToken: maskId, vocabularySize: 30000) { ProtectedTokens = new[] { clsId, sepId } }   // BERT 80/10/10
+};
+tokens.Seed = 1;
+
+TokenSequence masked = tokens.Apply(ids);
+int[] inputs = masked.Tokens.ToArray();
+int[] mlmTargets = masked.MaskedTargets(ignore: -1);    // the original token where masked, -1 elsewhere
+
+var eda = new TokenAugmentationPipeline { new TokenDeletion(0.1f), new TokenSwap(1), new TokenInsertion(1, probability: 0.3f) };
+TokenSequence noisy = eda.Apply(ids, labels);           // noisy.Labels stay beside their tokens
+```
+
+- `TokenMasking(maskToken, vocabularySize, rate = 0.15, maskShare = 0.8, randomShare = 0.1)`: chosen tokens become
+  the mask token, a random token, or stay. `SpanMasking(maskToken, rate = 0.15, meanSpanLength = 3, maxSpanLength =
+  10)` masks spans of geometric length in place. Both are for masked language models and denoising: train on the
+  masked tokens with `MaskedTargets` as targets.
+- `TokenDeletion(rate = 0.1)`, `TokenSwap(count = 1)` and `TokenInsertion(count = 1, vocabularySize = null,
+  insertedLabel = -1)` (a random vocabulary token, or a copy of one of the sequence's own) change the text itself.
+  Labels go with their tokens, so they suit sequence-level targets and labelling; for next-token training augment the
+  whole text before cutting windows, so the targets are those of the augmented text.
+- `ProtectedTokens` are never masked, deleted or swapped.
+
 ## Dropout
 
 Inverted dropout: while a network trains, every value is set to 0 with the dropout rate and the others are scaled by
