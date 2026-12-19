@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using ANN.Net.Abstractions.Enums;
+using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Models;
 
 namespace ANN.Net.Abstractions.Settings
@@ -112,6 +113,14 @@ namespace ANN.Net.Abstractions.Settings
         /// Null keeps them as they are
         /// </summary>
         public LearningRateSchedule Schedule { get; set; }
+
+        /// <summary>
+        /// Data augmentation of every training mini-batch (for example an <c>AugmentationPipeline</c>), with new random
+        /// draws every epoch; validation data is never augmented. Supported by <c>Fit</c> and <c>FitSequences</c>. Its random
+        /// numbers come from their own generator, seeded by its seed or else from <see cref="Seed"/>, so the shuffling
+        /// is the same with and without augmentation. Null (the default) trains on the samples as they are
+        /// </summary>
+        public ITrainingAugmentation Augmentation { get; set; }
 
         /// <summary>
         /// Called after every epoch; returning false stops training
