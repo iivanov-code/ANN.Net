@@ -340,6 +340,40 @@ namespace ANN.Net.Tests.Networks
         }
 
         [Fact]
+        public void UNet_ResumesExactlyWithMaskAugmentationAccumulationAndLookahead()
+        {
+            // a U-Net (skip connections, batch normalization, dropout) segments 8x8 images; the flips and quarter turns
+            // move the masks with the images, two batches are accumulated per update and Lion runs under Lookahead
+            Quad[][] images = Vectors(new Random(31), 8, 64);
+            Quad[][] masks = images.Select(x => x.Select(v => (Quad)((float)v > 0 ? 1 : 0)).ToArray()).ToArray();
+            IConvolutionalNetwork Build()
+            {
+                IConvolutionalNetwork network = NetworkFactory.BuildUNet(new UNetSettings
+                {
+                    InputHeight = 8, InputWidth = 8, BaseFilters = 4, Depth = 2, ConvolutionsPerLevel = 1, DropoutRate = 0.1f,
+                    OutputActivationType = ActivationTypes.Sigmoid, OptimizerType = OptimizerTypes.Lion, Seed = 5
+                });
+                Rates(network.Optimizers, 0.002f, lookahead: 2);
+                return network;
+            }
+
+            AssertResumesExactly(Build, (network, options) => NetworkTrainer.Fit(network, images, masks, options),
+                                 () => new TrainingOptions
+                                 {
+                                     Epochs = 5, BatchSize = 2, GradientAccumulationSteps = 2, Seed = 7, ValidationSplit = 0.25f,
+                                     Metrics = new[] { Metric.MeanAbsoluteError }, MonitorMetric = Metric.MeanAbsoluteError,
+                                     Augmentation = MaskAugmentation()
+                                 });
+
+            static AugmentationPipeline MaskAugmentation()
+            {
+                var pipeline = new AugmentationPipeline(new SampleShape(1, 8, 8)) { new HorizontalFlip(), new RandomRotation90() };
+                pipeline.TargetShape = new SampleShape(1, 8, 8);
+                return pipeline;
+            }
+        }
+
+        [Fact]
         public void MatrixNetwork_ResumesExactlyWithDataAugmentationSampleBySample() =>
             AssertResumesExactly(() => Matrix(lookahead: 0), (network, options) => NetworkTrainer.Fit(network, MatrixInputs, MatrixTargets, options),
                                  () => new TrainingOptions { Epochs = 5, Seed = 6, Augmentation = new AugmentationPipeline { new GaussianNoise(0.1f) } });
