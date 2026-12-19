@@ -1520,6 +1520,99 @@ hand, the transposed convolution with the adjoint of the convolution, kernels on
 networks before and after saving, compacting and running in ONNX Runtime, and check that a network learns the
 direction of a moving bar, which a kernel one frame deep cannot see.
 
+### Skip connections and U-Net
+
+Any layer can keep its output under a name (`SaveAs`, or `SaveInputAs` of the network for the input), and a later
+`ConcatenateSkipSettings` or `AddSkipSettings` merges it into the values of the layer before it: by concatenating the
+channels (U-Net) or adding them (LinkNet, feature pyramids, residual connections over any layers). The saved values
+must have the depth, height and width of the current ones; `Alignment = SkipAlignment.CenterCrop` takes their middle
+instead (the original U-Net crops the features of its unpadded convolutions this way) and `AveragePool` averages
+blocks of them when their sizes are whole multiples. `FirstChannel` and `Channels` merge only some of their channels,
+`SkipFirst` puts them before the current ones (`torch.cat([skip, x], 1)`) and `ActivationType` activates the result.
+A merge that does not fit (other sizes, an add of different channels, a name no layer before saves, a name saved
+twice) is refused with an `ArgumentException` that says why when the network is built.
+
+```csharp
+IConvolutionalNetwork segmenter = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+{
+    InputChannels = 1, InputHeight = 64, InputWidth = 64,
+    Layers =
+    {
+        new ConvolutionLayerSettings { Filters = 16, KernelSize = 3, Padding = 1, SaveAs = "down0" },     // 16 × 64 × 64
+        new PoolingLayerSettings { Size = 2 },
+        new ConvolutionLayerSettings { Filters = 32, KernelSize = 3, Padding = 1, SaveAs = "down1" },     // 32 × 32 × 32
+        new PoolingLayerSettings { Size = 2 },
+        new ConvolutionLayerSettings { Filters = 64, KernelSize = 3, Padding = 1 },                       // 64 × 16 × 16
+        new TransposedConvolutionLayerSettings { Filters = 32, KernelSize = 2, Stride = 2, ActivationType = ActivationTypes.Identity },
+        new ConcatenateSkipSettings { From = "down1", SkipFirst = true },                                 // 64 × 32 × 32
+        new ConvolutionLayerSettings { Filters = 32, KernelSize = 3, Padding = 1 },
+        new TransposedConvolutionLayerSettings { Filters = 16, KernelSize = 2, Stride = 2, ActivationType = ActivationTypes.Identity },
+        new AddSkipSettings { From = "down0", ActivationType = ActivationTypes.RELU },                    // 16 × 64 × 64
+        new ConvolutionLayerSettings { Filters = 1, KernelSize = 1, ActivationType = ActivationTypes.Sigmoid },
+    },
+    OutputDimension = 0,                                       // a mask value for every pixel
+    OptimizerType = OptimizerTypes.Adam,
+});
+```
+
+Backpropagation sends the gradient of a merge both back through the layers before it and to the layer that saved the
+values, adding up the gradients of every merge that reads them, so one saved value can feed any number of merges. The
+merges have no weights and keep layer numbers, so tensor names for [freezing](#freezing-layers) stay "layers.i.k" of
+the same layers. Merges work on 1-D, 2-D and 3-D values, train in batches on all processors, save and load (with the
+optimizer state of checkpoints), compact (the compact network keeps the saved values of every propagation apart, and a
+convolution whose output is saved is not folded with the batch normalization after it) and export to ONNX as `Concat`
+or `Add` of the saved tensor, after a `Slice` for channels and crops and an `AveragePool` for pooled alignment.
+`OnnxImporter.ToConvolutionalNetwork` converts `Concat` of channels and `Add` (that is no residual block) of a value
+and one computed before it on the same path, as PyTorch exports U-Nets; crops, channel slices and pooling of the
+saved value do not convert back.
+
+`NetworkFactory.BuildUNet` builds a U-Net (Ronneberger et al. 2015) as such a network: levels of
+`ConvolutionsPerLevel` convolutions, each with its normalization and activation, that halve the resolution and
+multiply the filters by `FilterMultiplier` on the way down, and on the way up double the resolution and merge the
+level of the same resolution, ending with a 1 × 1 convolution to `OutputChannels`:
+
+```csharp
+var unetSettings = new UNetSettings
+{
+    InputChannels = 3, InputHeight = 128, InputWidth = 128,    // every size a multiple of 2^Depth
+    OutputChannels = 2,                                        // e.g. two classes per pixel (logits)
+    BaseFilters = 32,                                          // 32, 64, 128, 256 filters
+    Depth = 3,                                                 // three halvings, four levels
+    FilterMultiplier = 2,
+    ConvolutionsPerLevel = 2,
+    KernelSize = 3,
+    Normalization = UNetNormalization.Batch,                   // or Group (NormalizationGroups), or None
+    ActivationType = ActivationTypes.RELU,
+    Downsampling = UNetDownsampling.MaxPooling,                // or StridedConvolution
+    Upsampling = UNetUpsampling.TransposedConvolution,         // or UpsampleConvolution (UpsamplingMode)
+    SkipMerge = UNetSkipMerge.Concatenate,                     // or Add
+    AttentionLevels = 1,                                       // self-attention at the bottleneck (2: also the level above)
+    AttentionHeads = 4,
+    DropoutRate = 0.1f,                                        // dropout after the bottleneck
+    Seed = 1,
+};
+IConvolutionalNetwork unet = NetworkFactory.BuildUNet(unetSettings);
+ConvolutionalNetworkSettings layers = NetworkFactory.UNetLayout(unetSettings);   // the same layers, to change before building
+```
+
+The defaults are those above without attention and dropout, `OutputChannels = 1`, Adam and He initialization. The
+convolutions are padded, so the output has the positions of the input, and an input one row high builds a 1-D U-Net
+over sequences, one more than one frame deep a 3-D U-Net over volumes. The encoder levels save their outputs as
+"down0", "down1", ...; `ConditioningChannels` names the last input channels as conditioning values constant over the
+positions (the step and label embeddings of a [diffusion denoiser](#diffusion-models)): the input is saved as "input"
+and every deeper level and every decoder level concatenates their averages over its blocks of positions, which are the
+same values, so the conditioning reaches every resolution. A built U-Net is an ordinary `IConvolutionalNetwork` in
+every respect: it trains with `TrainBatch` and `NetworkTrainer`, saves, freezes (`FreezeFirst` with the index of the
+first decoder layer freezes the encoder), compacts and exports to ONNX.
+
+The tests compare the gradients through concatenations, additions, crops, pooled and partial channels and values read
+by several merges with finite differences on 1-D, 2-D and 3-D networks and on a U-Net with every option, check the
+merged values, the shapes and the error messages, that batch training does not depend on the number of threads,
+checkpoints, compaction and ONNX Runtime against the network, the conversion of exported networks and of U-Nets in
+PyTorch's form (1-D, 2-D, 3-D) back to networks, that a small U-Net learns the mask of the bright pixels of noisy
+images (more than 98 % of the pixels right), that a frozen encoder keeps its weights while the decoder
+learns, and that a diffusion model with a U-Net denoiser learns two 8 × 8 images.
+
 ### 1-D convolution in layered networks
 
 Hidden layers of `NetworkFactory.BuildFFN` can also be convolutional or deconvolutional (transposed convolution).
@@ -1723,6 +1816,11 @@ OnnxExporter.Export(transformer, "prefix-lm.onnx", new OnnxSequenceExportOptions
 OnnxExporter.Export(encoderDecoder, "translate.onnx");   // "source" and "decoder_input" -> "output"
 ```
 
+Convolutional networks export as `[batch, channels, (depth,) height, width]` graphs of `Conv`, `ConvTranspose`, pooling,
+`Resize` and normalization operators; their [skip connections](#skip-connections-and-u-net) keep the saved tensor and
+merge it with `Concat` (axis 1) or `Add`, after a `Slice` for a channel range or a center crop and an `AveragePool`
+for pooled alignment, so a U-Net from `BuildUNet` is one ONNX graph.
+
 Nested networks and mixtures of experts export the same way: the networks of their nodes, gate and experts are
 inlined in one graph (a variational autoencoder's sampler gives its mean, as `Reconstruct` does; top-k routing is
 an exact rank construction with the lower index winning a tie). Recurrent and graph neural networks have their own
@@ -1827,7 +1925,11 @@ mlp.TrainBatch(inputs, targets);
   of channels-last values (ConvNeXt's permute, `LayerNorm`, permute back) or over all values after the batch
   (`nn.LayerNorm([C, H, W])`). A `Mul` and an `Add` of constants right after a normalization become its γ and β.
   `x * Sigmoid(...)` of global average pooling through two 1×1 convolutions or two linear layers (torchvision's
-  `SqueezeExcitation`) becomes a squeeze-and-excitation layer.
+  `SqueezeExcitation`) becomes a squeeze-and-excitation layer. A `Concat` of channels, or an `Add` that is no residual
+  block, of a value and one computed before it on the same path (or the input) becomes a skip merge of the saved value
+  (see [Skip connections and U-Net](#skip-connections-and-u-net)): U-Nets as PyTorch exports them, with
+  `torch.cat([skip, x], 1)` or `torch.cat([x, skip], 1)` after a `ConvTranspose`, convert. The saved value must have
+  the positions of the current one: crops, channel slices and pooling of it do not convert.
 - **`ToRecurrentNetwork`** (see [Recurrent networks](#recurrent-networks-lstm-and-gru)): stacked ONNX `LSTM` (with
   peepholes), `GRU` and `RNN` (tanh) layers of one cell, direction and hidden size, forward, reverse or
   bidirectional, with the reshapes and transposes PyTorch writes around them, zero initial states, and a dense
@@ -2597,9 +2699,26 @@ IConvolutionalNetwork imageDenoiser = NetworkFactory.BuildConvolutional(new Conv
 });
 ```
 
-The convolutional networks of the library are chains of layers without skip connections across resolutions, so a
-U-Net cannot be built yet; denoisers that keep the resolution (with dilated convolutions to see further, or residual
-blocks) work.
+A U-Net (see [Skip connections and U-Net](#skip-connections-and-u-net)) is the usual denoiser for images. With
+`ConditioningChannels` set to the embedding channels, every level of the U-Net reads the step (and label) embedding
+again at its own resolution, not only the first convolution:
+
+```csharp
+IConvolutionalNetwork unetDenoiser = NetworkFactory.BuildUNet(new UNetSettings
+{
+    InputChannels = 1 + 16, ConditioningChannels = 16,               // the noisy image and 16 channels of the step
+    InputHeight = 32, InputWidth = 32,
+    OutputChannels = 1,                                              // the predicted noise of the image
+    BaseFilters = 32, Depth = 3,
+    Normalization = UNetNormalization.Group, ActivationType = ActivationTypes.SWISH,
+    AttentionLevels = 1,                                             // self-attention at the bottleneck
+});
+```
+
+Denoisers that keep the resolution (with dilated convolutions to see further, or residual blocks) work as well. The
+embedding enters as constant channels that the U-Net concatenates at every level, not as the learned projection
+added inside every residual block of the U-Nets of Ho et al.; the convolution after each concatenation learns that
+projection, per level.
 
 A conditional model sets `Classes`; the denoiser then also reads the one-hot label. Training drops the label with the
 probability `ConditionDropout` (0.1), so the same denoiser learns the unconditional prediction too, and sampling with a
@@ -2620,7 +2739,10 @@ exact noise of a single point DDPM and DDIM (also stochastic) give back that poi
 predictor of a Gaussian both sample its mean and deviation, that DDIM with η 1 over every step equals DDPM, the
 conversions from v and x₀ and the guidance formula, that ε- and v-prediction models learn N(2, 0.5²) (DDPM samples
 within 0.15 of the mean and 0.1 of the deviation, about a second each), that guidance follows the label of a two-class
-mixture, and that a convolutional denoiser trains, samples and saves and loads with its optimizer state.
+mixture, that a convolutional denoiser trains, samples and saves and loads with its optimizer state, and that a
+diffusion model with a U-Net denoiser (x₀-prediction, conditioning at every level) learns two 8 × 8 images of
+squares in about two seconds: DDIM samples agree with one of them on more than 90 % of the pixels, both come up, and
+the model saves and loads.
 
 ## Restricted Boltzmann machines
 

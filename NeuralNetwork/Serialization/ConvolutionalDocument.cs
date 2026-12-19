@@ -48,6 +48,11 @@ namespace ANN.Net.Serialization
         /// A and B of every adapted dense layer, in layer order
         /// </summary>
         public List<ParametersDocument> LoraTensors { get; set; }
+
+        /// <summary>
+        /// Name under which the input is kept for skip merges, or null
+        /// </summary>
+        public string SaveInputAs { get; set; }
     }
 
     internal enum ConvolutionalLayerType
@@ -73,7 +78,9 @@ namespace ANN.Net.Serialization
         SqueezeExcitation = 18,
         SelfAttention = 19,
         ConvolutionalBlockAttention = 20,
-        Residual3D = 21
+        Residual3D = 21,
+        ConcatenateSkip = 22,
+        AddSkip = 23
     }
 
     internal sealed class ConvolutionalLayerDocument
@@ -81,6 +88,29 @@ namespace ANN.Net.Serialization
         public ConvolutionalLayerType Type { get; set; }
 
         public ActivationTypes? Activation { get; set; }
+
+        /// <summary>
+        /// Name under which the output of the layer is kept for skip merges, or null
+        /// </summary>
+        public string SaveAs { get; set; }
+
+        // skip merges
+        /// <summary>
+        /// Name of the saved values a skip merge reads
+        /// </summary>
+        public string From { get; set; }
+
+        public SkipAlignment? Alignment { get; set; }
+
+        /// <summary>
+        /// First merged channel of the saved values; the number of merged channels is <see cref="Channels"/>
+        /// </summary>
+        public int? FirstChannel { get; set; }
+
+        /// <summary>
+        /// Whether a concatenation puts the saved channels first
+        /// </summary>
+        public bool? SkipFirst { get; set; }
 
         // convolution
         public int? Filters { get; set; }

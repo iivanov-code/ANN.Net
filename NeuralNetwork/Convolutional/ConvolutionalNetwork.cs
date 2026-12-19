@@ -13,7 +13,8 @@ namespace ANN.Net.Convolutional
 {
     /// <summary>
     /// Convolutional network: 2-D and 3-D convolution, pooling, transposed convolution and upsampling layers and dense
-    /// layers, usually followed by a dense output layer. Like the
+    /// layers, usually followed by a dense output layer; layers may save their outputs for skip merges deeper in the
+    /// network (<see cref="SkipPlan"/>, <see cref="SkipMergeLayer"/>). Like the
     /// transformer it works on whole arrays, and every weight and bias array has an optimizer that is applied as soon as its
     /// gradient is known
     /// </summary>
@@ -41,12 +42,20 @@ namespace ANN.Net.Convolutional
             var shape = new Shape(settings.InputChannels, settings.InputDepth, settings.InputHeight, settings.InputWidth);
             bool dense = false;
             var layers = new List<IConvolutionalLayer>();
+            var skips = new SkipPlan.Builder();
+            skips.Save(settings.SaveInputAs, shape, null, nameof(settings));
 
             foreach (ConvolutionalLayerSettings layerSettings in settings.Layers ?? Enumerable.Empty<ConvolutionalLayerSettings>())
             {
                 IConvolutionalLayer layer;
                 switch (layerSettings)
                 {
+                    case SkipMergeSettings merge:
+                        (int slot, Shape saved) = skips.Find(merge.From, nameof(settings));
+                        layer = new SkipMergeLayer(shape, saved, slot, merge.From, merge is ConcatenateSkipSettings, merge is ConcatenateSkipSettings { SkipFirst: true },
+                                                   merge.Alignment, merge.FirstChannel, merge.Channels, merge.ActivationType);
+                        break;
+
                     case ConvolutionLayerSettings convolution:
                         if (dense) throw new ArgumentException("Convolution layers must come before dense layers (or follow a reshape layer)", nameof(settings));
                         layer = new ConvolutionLayer(shape, convolution.Filters, convolution.KernelHeight, convolution.KernelWidth, convolution.Stride,
@@ -157,6 +166,7 @@ namespace ANN.Net.Convolutional
                         throw new ArgumentException($"Unknown layer {layerSettings?.GetType().Name ?? "null"}", nameof(settings));
                 }
 
+                skips.Save(layerSettings.SaveAs, layer.OutputShape, layers.Count, nameof(settings));
                 layers.Add(layer);
                 shape = layer.OutputShape;
             }
@@ -172,6 +182,7 @@ namespace ANN.Net.Convolutional
             }
 
             Layers = layers;
+            Skips = skips.Build(layers.Count);
             OutputDimension = layers[^1].OutputShape.Size;
             Errors = new Quad[OutputDimension];
         }
@@ -183,6 +194,7 @@ namespace ANN.Net.Convolutional
             Optimizers = new List<LearningRateOptimizer>();
             Layers = master.Layers.Select((x, l) => context.Named("layers", () => context.Named(l.ToString(System.Globalization.CultureInfo.InvariantCulture),
                                                                                                 () => x.Replicate(context)))).ToList();
+            Skips = master.Skips;
             OutputDimension = master.OutputDimension;
             Errors = new Quad[OutputDimension];
         }
@@ -276,6 +288,11 @@ namespace ANN.Net.Convolutional
         /// </summary>
         internal IReadOnlyList<IConvolutionalLayer> Layers { get; }
 
+        /// <summary>
+        /// The values kept for the skip merges: which layers (and whether the input) save them
+        /// </summary>
+        internal SkipPlan Skips { get; }
+
         public ICollection<LearningRateOptimizer> Optimizers { get; }
 
         public long ParameterCount => Optimizers.OfType<Optimizers.ArrayOptimizer>().Sum(x => (long)x.Length);
@@ -317,9 +334,14 @@ namespace ANN.Net.Convolutional
                 throw new ArgumentException($"Expected {size} input values ({Layers[0].InputShape}) but found {values.Length}", nameof(values));
 
             Quad[] current = values;
-            foreach (IConvolutionalLayer layer in Layers)
+            Quad[][] saved = Skips.SlotCount == 0 ? null : new Quad[Skips.SlotCount][];
+            if (Skips.InputSlot >= 0) saved[Skips.InputSlot] = values;
+            for (int l = 0; l < Layers.Count; l++)
             {
-                current = layer.Propagate(current);
+                IConvolutionalLayer layer = Layers[l];
+                current = layer is SkipMergeLayer merge ? merge.Merge(current, saved[merge.Slot]) : layer.Propagate(current);
+                int slot = Skips.SlotOf(l);
+                if (slot >= 0) saved[slot] = current;
             }
 
             logits = current;
@@ -401,14 +423,51 @@ namespace ANN.Net.Convolutional
             return (Quad[])InputGradients.Clone();
         }
 
+        /// <summary>
+        /// Backpropagates through every layer, last first. The gradients the skip merges give for saved values are
+        /// added up per slot and join the gradient of the layer (or input) that saved them
+        /// </summary>
         private void BackpropagateLayers(Quad[] gradient)
         {
+            Quad[][] skipGradients = Skips.SlotCount == 0 ? null : new Quad[Skips.SlotCount][];
             for (int i = Layers.Count - 1; i >= 0; i--)
             {
-                gradient = Layers[i].Backpropagate(gradient);
+                int slot = Skips.SlotOf(i);
+                if (slot >= 0) gradient = WithSkipGradient(gradient, skipGradients[slot]);
+
+                if (Layers[i] is SkipMergeLayer merge)
+                {
+                    gradient = merge.Backpropagate(gradient, out Quad[] skipGradient);
+                    Quad[] sum = skipGradients[merge.Slot];
+                    if (sum == null)
+                    {
+                        skipGradients[merge.Slot] = skipGradient;
+                    }
+                    else
+                    {
+                        for (int k = 0; k < sum.Length; k++) sum[k] += skipGradient[k];
+                    }
+                }
+                else
+                {
+                    gradient = Layers[i].Backpropagate(gradient);
+                }
             }
 
+            if (Skips.InputSlot >= 0) gradient = WithSkipGradient(gradient, skipGradients[Skips.InputSlot]);
             InputGradients = gradient;
+        }
+
+        /// <summary>
+        /// The gradient of saved values: what the layers after them give plus what the skip merges that read them give
+        /// </summary>
+        private static Quad[] WithSkipGradient(Quad[] gradient, Quad[] skipGradient)
+        {
+            if (skipGradient == null) return gradient;
+
+            var sum = new Quad[gradient.Length];
+            for (int k = 0; k < sum.Length; k++) sum[k] = gradient[k] + skipGradient[k];
+            return sum;
         }
     }
 }

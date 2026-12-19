@@ -256,6 +256,25 @@ namespace ANN.Net
         }
 
         /// <summary>
+        /// Builds a U-Net: a convolutional network whose encoder levels save their outputs for the skip merges of the
+        /// decoder, giving a value for every position of the input (segmentation, denoising); see <see cref="UNetSettings"/>
+        /// </summary>
+        public static IConvolutionalNetwork BuildUNet(UNetSettings settings)
+        {
+            return BuildConvolutional(UNetLayout(settings));
+        }
+
+        /// <summary>
+        /// The layers <see cref="BuildUNet"/> builds, to change them before building them with
+        /// <see cref="BuildConvolutional"/>. The encoder levels save their outputs as "down0", "down1" and so on, and the
+        /// input is saved as "input" when there are conditioning channels
+        /// </summary>
+        public static ConvolutionalNetworkSettings UNetLayout(UNetSettings settings)
+        {
+            return Convolutional.UNetLayout.Build(settings);
+        }
+
+        /// <summary>
         /// Builds a layered spiking network, for instance to be trained without labels with
         /// <see cref="ISpikingNetwork.Learn"/> (spike-timing-dependent plasticity). To turn a trained network into a
         /// spiking one, use <see cref="SpikingNetworkConverter"/>

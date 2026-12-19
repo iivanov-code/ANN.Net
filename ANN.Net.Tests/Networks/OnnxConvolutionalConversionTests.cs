@@ -396,7 +396,6 @@ namespace ANN.Net.Tests.Networks
                                                                                                                       Ints("kernel_shape", 2, 2)) }));
             yield return Case("activation of the input", "activation", g => Conv(g, g.Node("Relu", new[] { "input" }), 2, 2, new[] { 3, 3 }, 1));
             yield return Case("two activations", "no activation", g => g.Node("Tanh", new[] { g.Node("Relu", new[] { Conv(g, "input", 2, 2, new[] { 3, 3 }, 1) }) }));
-            yield return Case("residual 5x5", "residual", g => Block(g, "input", 5, activateSum: true));
             yield return Case("residual sum not activated", "Relu", g => Block(g, g.Node("Relu", new[] { Conv(g, "input", 2, 2, new[] { 3, 3 }, 4, attributes: Ints("pads", 1, 1, 1, 1)) }), 3, activateSum: false));
             yield return Case("other transpose", "transpose", g => g.Node("Transpose", new[] { Conv(g, "input", 2, 2, new[] { 3, 3 }, 1) }, Ints("perm", 0, 1, 3, 2)));
             yield return Case("channels-last output", "channels-last", g => g.Node("Transpose", new[] { Conv(g, "input", 2, 2, new[] { 3, 3 }, 1) }, Ints("perm", 0, 2, 3, 1)));
@@ -418,6 +417,18 @@ namespace ANN.Net.Tests.Networks
             {
                 "input", g.FloatTensor("s", new float[] { 1, 1 }, 2), g.FloatTensor("b", new float[] { 0, 0 }, 2), g.FloatTensor("m", new float[] { 0, 0 }, 2), g.FloatTensor("v", new float[] { 1, 1 }, 2)
             }, G.IntAttribute("training_mode", 1)), opset: 15);
+        }
+
+        [Fact]
+        public void ResidualSumOfOtherKernels_ConvertsAsASkipConnection()
+        {
+            // 3x3 then 5x5 is no residual block layer, so the activated sum becomes convolutions and an added skip
+            var g = new G();
+            string main = g.Node("Relu", new[] { Conv(g, "input", 2, 2, new[] { 3, 3 }, 1, attributes: Ints("pads", 1, 1, 1, 1)) });
+            main = Conv(g, main, 2, 2, new[] { 5, 5 }, 2, attributes: Ints("pads", 2, 2, 2, 2));
+            string x = g.Node("Relu", new[] { g.Node("Add", new[] { main, "input" }) });
+            IConvolutionalNetwork network = AssertConverts(Model(g, x, new long[] { -1, 2, 8, 8 }), 2, 8, 8);
+            Assert.Contains(((ConvolutionalNetwork)network).Layers, layer => layer is SkipMergeLayer { Concatenate: false, ActivationType: ActivationTypes.RELU });
         }
 
         [Theory]

@@ -11,7 +11,8 @@ namespace ANN.Net.Onnx
     /// Turns an imported convolutional network in NCHW layout (or NCL for 1-D convolutions, NCDHW for 3-D ones) into a trainable
     /// <see cref="ConvolutionalNetwork"/>. Every value of the graph is a chain of layers from the input; a residual Add
     /// joins two chains that share their start, and becomes a residual block when the two branches are what
-    /// <see cref="ResidualBlockLayer"/> computes. The network is built from settings, so it saves and loads like any
+    /// <see cref="ResidualBlockLayer"/> computes, or a skip merge when one value comes before the other on its chain, as a
+    /// Concat of channels does (see <see cref="SkipMerge"/>). The network is built from settings, so it saves and loads like any
     /// other, and the weights are copied in afterwards
     /// </summary>
     internal sealed partial class OnnxConvolutionalConverter
@@ -123,8 +124,10 @@ namespace ANN.Net.Onnx
                 throw new NotSupportedException("The output is in channels-last order; the network gives its values in channel, row, column order");
             if (output.Chain == null) throw new NotSupportedException("The model has no layer");
 
-            LayerSpec[] specs = Path(output.Chain).Select(x => x.Layer).ToArray();
+            List<Chain> path = Path(output.Chain);
+            LayerSpec[] specs = path.Select(x => x.Layer).ToArray();
             foreach (LayerSpec spec in specs) spec.Validate();
+            (string[] saveAs, string saveInputAs) = SkipNames(path);
 
             LossFunctionTypes loss = output.SoftMax ? LossFunctionTypes.CrossEntropy : LossFunctionTypes.Squared;
             if (lossType.HasValue && lossType.Value != loss)
@@ -142,9 +145,15 @@ namespace ANN.Net.Onnx
                 OutputDimension = 0,
                 OutputApplySoftMax = output.SoftMax,
                 OptimizerType = optimizer,
-                Seed = 0
+                Seed = 0,
+                SaveInputAs = saveInputAs
             };
-            foreach (LayerSpec spec in specs) settings.Layers.Add(spec.Settings());
+            for (int i = 0; i < specs.Length; i++)
+            {
+                ConvolutionalLayerSettings layer = specs[i].Settings();
+                layer.SaveAs = saveAs[i];
+                settings.Layers.Add(layer);
+            }
 
             ConvolutionalNetwork network;
             try
@@ -249,7 +258,7 @@ namespace ANN.Net.Onnx
 
         private Tensor Run(OnnxNode node, Tensor[] operands)
         {
-            Tensor x = node.OpType is "Add" or "Mul" ? operands[0] : Operand(node, 0);
+            Tensor x = node.OpType is "Add" or "Mul" or "Concat" ? operands[0] : Operand(node, 0);
             switch (node.OpType)
             {
                 case "Identity":
@@ -292,6 +301,8 @@ namespace ANN.Net.Onnx
                     return Dense(node, x);
                 case "Add":
                     return operands.Length == 1 ? AddBias(node, x) : Residual(node, operands);
+                case "Concat":
+                    return Concatenate(node, operands);
                 case "Mul":
                     return Multiply(node, x, operands);
                 case "InstanceNormalization":
@@ -926,7 +937,7 @@ namespace ANN.Net.Onnx
         private Tensor Residual(OnnxNode node, Tensor[] operands)
         {
             if (operands.Length != 2 || operands.Any(o => o.Layout != Layout.Spatial || o.Rank < 4) || operands[0].Rank != operands[1].Rank)
-                throw Unsupported(node, "only the residual Add of two images or two volumes is supported");
+                return SkipMerge(node, operands, concatenate: false) ?? throw Unsupported(node, "only the residual Add of two images or two volumes is supported");
 
             List<Chain> left = Path(operands[0].Chain), right = Path(operands[1].Chain);
             int common = 0;
@@ -937,8 +948,10 @@ namespace ANN.Net.Onnx
             Shape input = start?.Layer.Output ?? inputShape;
             if (first.Length < second.Length) (first, second) = (second, first);
             ResidualSpec block = ResidualSpec.Match(node.Name, input, first, second, out string reason)
-                                 ?? ResidualSpec.Match(node.Name, input, second, first, out _)
-                                 ?? throw Unsupported(node, $"the two branches are not a residual block of ANN.Net: {reason}");
+                                 ?? ResidualSpec.Match(node.Name, input, second, first, out _);
+
+            // an Add of a value and one before it on its path that is no residual block of ANN.Net is a skip merge
+            if (block == null) return SkipMerge(node, operands, concatenate: false) ?? throw Unsupported(node, $"the two branches are not a residual block of ANN.Net: {reason}");
             if (DenseMode(start)) throw Unsupported(node, "the residual block follows a fully connected layer without a Reshape to an image");
             return new Tensor(new Chain(start, block), Layout.Spatial, operands[0].Rank);
         }

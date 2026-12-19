@@ -12,7 +12,10 @@ namespace ANN.Net.Abstractions.Settings
     /// after a dense layer only dense layers may follow, unless a <see cref="ReshapeLayerSettings"/> turns the values into
     /// an image again. A dense output layer with <see cref="OutputDimension"/> neurons comes last; with
     /// <see cref="OutputDimension"/> 0 there is none and the values of the last layer are the outputs, for example the
-    /// image of a decoder made of <see cref="TransposedConvolutionLayerSettings"/>
+    /// image of a decoder made of <see cref="TransposedConvolutionLayerSettings"/>. A layer may keep its output under a
+    /// name (<see cref="ConvolutionalLayerSettings.SaveAs"/>, or <see cref="SaveInputAs"/> for the input) for a later
+    /// <see cref="ConcatenateSkipSettings"/> or <see cref="AddSkipSettings"/>, the skip connections of U-Nets and
+    /// feature pyramids
     /// </summary>
     public class ConvolutionalNetworkSettings
     {
@@ -59,6 +62,13 @@ namespace ANN.Net.Abstractions.Settings
         /// Seed of the initial weights; the same seed builds the same network. Null draws them from a shared random source
         /// </summary>
         public int? Seed { get; set; }
+
+        /// <summary>
+        /// Name under which the input of the network is kept for a later skip merge (<see cref="SkipMergeSettings.From"/>),
+        /// for example to give the conditioning channels of a diffusion denoiser to every level of a U-Net; null (the
+        /// default) keeps nothing
+        /// </summary>
+        public string SaveInputAs { get; set; }
     }
 
     /// <summary>
@@ -66,6 +76,13 @@ namespace ANN.Net.Abstractions.Settings
     /// </summary>
     public abstract class ConvolutionalLayerSettings
     {
+        /// <summary>
+        /// Name under which the output of this layer is kept for a later <see cref="ConcatenateSkipSettings"/> or
+        /// <see cref="AddSkipSettings"/> that names it in <see cref="SkipMergeSettings.From"/>, which may be any number of
+        /// layers deeper; the gradients of all merges that read it flow back into this layer. Names are unique in a
+        /// network; null (the default) keeps nothing
+        /// </summary>
+        public string SaveAs { get; set; }
     }
 
     /// <summary>
