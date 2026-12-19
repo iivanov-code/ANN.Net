@@ -69,6 +69,12 @@ namespace ANN.Net.Serialization
         /// </summary>
         public List<float> BaseLearningRates { get; set; }
 
+        /// <summary>
+        /// The state of the random numbers of the data augmentation (xoshiro256**, four numbers), or null without
+        /// augmentation
+        /// </summary>
+        public List<ulong> Augmentation { get; set; }
+
         public List<EpochDocument> History { get; set; }
     }
 

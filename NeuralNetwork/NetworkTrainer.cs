@@ -38,7 +38,7 @@ namespace ANN.Net
             return Run(network, training, options, Optimizers(network),
                        (order, updated) => Epoch(network, inputs, targets, order, options, trainBatch, updated, augmentation),
                        validationInputs == null ? null : () => Evaluate(network, validationInputs, validationTargets, options.Accuracy, collector),
-                       () => Snapshot(network), Restore<TNetwork>, collector);
+                       () => Snapshot(network), Restore<TNetwork>, collector, augmentation);
         }
 
         /// <summary>
@@ -80,7 +80,8 @@ namespace ANN.Net
             return Run(network, training, options, network.Optimizers,
                        (order, updated) => SequenceEpoch(network, order, options, TrainOne, TrainMany, i => network.Propagate(sequences[i]), i => targets[i], updated),
                        validationSequences == null && validation.Count == 0 ? null : Validate,
-                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadSequence), collector);
+                       () => SaveModel(s => ModelSerializer.Save(network, s)), bytes => (TNetwork)LoadModel(bytes, ModelSerializer.LoadSequence), collector,
+                       augmentation);
         }
 
         /// <summary>
@@ -160,7 +161,8 @@ namespace ANN.Net
         /// </summary>
         private static TrainingResult<TNetwork> Run<TNetwork>(TNetwork network, List<int> training, TrainingOptions options, IEnumerable<Abstractions.Optimizers.LearningRateOptimizer> optimizers,
                                                               Func<List<int>, Action, (Quad Loss, Quad? Accuracy)> epochOf, Func<(Quad Loss, Quad? Accuracy)> validate,
-                                                              Func<byte[]> snapshotOf, Func<byte[], TNetwork> restore, MetricCollector collector = null)
+                                                              Func<byte[]> snapshotOf, Func<byte[], TNetwork> restore, MetricCollector collector = null,
+                                                              TrainingAugmentation augmentation = null)
         {
             if (training.Count == 0) throw new ArgumentException("The validation split leaves no training samples", nameof(options));
             CheckMonitor(options, validate != null && collector != null);
@@ -169,7 +171,7 @@ namespace ANN.Net
 
             // checkpoints on disk, and the state of the training a checkpoint continues
             TrainingCheckpoints checkpoints = TrainingCheckpoints.Start(network, options);
-            TrainingProgress resumed = checkpoints?.Resume(training, optimizers, options.Schedule != null);
+            TrainingProgress resumed = checkpoints?.Resume(training, optimizers, options.Schedule != null, augmentation);
 
             Utils.ReplayableRandom random = resumed?.Random ?? new Utils.ReplayableRandom(options.Seed ?? Random.Shared.Next());
             var scheduler = options.Schedule == null ? null : new Optimizers.LearningRateScheduler(optimizers, options.Schedule);
@@ -184,7 +186,7 @@ namespace ANN.Net
             TrainingProgress Progress(int epoch) => new TrainingProgress
             {
                 Epoch = epoch, History = history, Best = best, BestLoss = bestLoss, BestEpoch = bestEpoch, SinceBest = sinceBest, Random = random, Order = training,
-                Scheduler = scheduler
+                Scheduler = scheduler, Augmentation = augmentation?.State
             };
 
             try

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -38,6 +38,11 @@ namespace ANN.Net.Serialization
         public List<int> Order { get; init; }
 
         public LearningRateScheduler Scheduler { get; init; }
+
+        /// <summary>
+        /// The state of the random numbers of the data augmentation, or null without augmentation
+        /// </summary>
+        public ulong[] Augmentation { get; init; }
 
         /// <summary>
         /// When resuming: the best network as the best network file holds it, or null
@@ -170,7 +175,7 @@ namespace ANN.Net.Serialization
         /// the training loop, or null when there is nothing to resume from. The optimizers get the starting learning
         /// rates of the schedule, and <paramref name="training"/> the order of the last epoch
         /// </summary>
-        public TrainingProgress Resume(List<int> training, IEnumerable<LearningRateOptimizer> optimizers, bool scheduled)
+        public TrainingProgress Resume(List<int> training, IEnumerable<LearningRateOptimizer> optimizers, bool scheduled, Data.Augmentation.TrainingAugmentation augmentation)
         {
             if (resumeFrom == null) return null;
 
@@ -191,6 +196,19 @@ namespace ANN.Net.Serialization
             Transfer(TensorsOf(loaded), TensorsOf(network));
             RestoreDropouts(document.Dropouts);
             RestoreOrder(document.Order, training);
+            if ((document.Augmentation == null) != (augmentation == null))
+                throw new InvalidDataException(augmentation == null ? "The checkpoint was made with data augmentation; set the same augmentation" : "The checkpoint was made without data augmentation");
+            if (augmentation != null)
+            {
+                try
+                {
+                    augmentation.State = document.Augmentation.ToArray();
+                }
+                catch (ArgumentException exception)
+                {
+                    throw new InvalidDataException("The checkpoint holds an invalid state of the augmentation's random numbers", exception);
+                }
+            }
 
             if (scheduled && document.BaseLearningRates != null)
             {
@@ -353,6 +371,7 @@ namespace ANN.Net.Serialization
                 BestHash = bestHash,
                 ScheduleStep = progress.Scheduler?.Step,
                 BaseLearningRates = progress.Scheduler?.BaseRates.ToList(),
+                Augmentation = progress.Augmentation?.ToList(),
                 History = progress.History.Select(ToDocument).ToList()
             };
 

@@ -7,6 +7,7 @@ using ANN.Net.Abstractions.Interfaces;
 using ANN.Net.Abstractions.Models;
 using ANN.Net.Abstractions.Optimizers;
 using ANN.Net.Abstractions.Settings;
+using ANN.Net.Data.Augmentation;
 using ANN.Net.IdentityGenerators;
 using Xunit;
 
@@ -312,6 +313,69 @@ namespace ANN.Net.Tests.Networks
 
             AssertResumesExactly(Build, (network, options) => NetworkTrainer.FitGraphs(network, graphs, targets, options),
                                  () => new TrainingOptions { Epochs = 5, BatchSize = 3, BatchOptions = new BatchOptions { ChunkSize = 1 }, Seed = 8, ValidationSplit = 0.25f });
+        }
+
+        [Fact]
+        public void ConvolutionalNetwork_ResumesExactlyWithDataAugmentation()
+        {
+            Quad[][] images = Vectors(new Random(21), 12, 16);
+            Quad[][] labels = OneHot(new Random(22), 12, 2);
+            IConvolutionalNetwork Build()
+            {
+                IConvolutionalNetwork network = NetworkFactory.BuildConvolutional(new ConvolutionalNetworkSettings
+                {
+                    InputChannels = 1, InputHeight = 4, InputWidth = 4, OutputDimension = 2, OutputApplySoftMax = true, Seed = 4, OptimizerType = OptimizerTypes.Adam,
+                    Layers = { new ConvolutionLayerSettings { Filters = 2, KernelSize = 3, Padding = 1 }, new DenseLayerSettings { NeuronsCount = 5 } }
+                });
+                Rates(network.Optimizers, 0.02f);
+                return network;
+            }
+
+            AssertResumesExactly(Build, (network, options) => NetworkTrainer.Fit(network, images, labels, options),
+                                 () => new TrainingOptions
+                                 {
+                                     Epochs = 5, BatchSize = 3, BatchOptions = new BatchOptions { ChunkSize = 1 }, Seed = 3, ValidationSplit = 0.25f,
+                                     Augmentation = new AugmentationPipeline(new SampleShape(1, 4, 4)) { new HorizontalFlip(), new GaussianNoise(0.05f) }
+                                 });
+        }
+
+        [Fact]
+        public void MatrixNetwork_ResumesExactlyWithDataAugmentationSampleBySample() =>
+            AssertResumesExactly(() => Matrix(lookahead: 0), (network, options) => NetworkTrainer.Fit(network, MatrixInputs, MatrixTargets, options),
+                                 () => new TrainingOptions { Epochs = 5, Seed = 6, Augmentation = new AugmentationPipeline { new GaussianNoise(0.1f) } });
+
+        [Fact]
+        public void RecurrentNetwork_ResumesExactlyWithSequenceAugmentation()
+        {
+            Quad[][][] sequences = Sequences(new Random(23), 8, 6, 3);
+            Quad[][][] targets = Sequences(new Random(24), 8, 6, 2);
+            IRecurrentNetwork Build()
+            {
+                IRecurrentNetwork network = NetworkFactory.BuildRecurrent(new RecurrentNetworkSettings
+                {
+                    InputDimension = 3, HiddenDimension = 4, LayersCount = 1, OutputDimension = 2, CellType = NeuronType.GRU, OptimizerType = OptimizerTypes.Adam, Seed = 6
+                });
+                Rates(network.Optimizers, 0.02f);
+                return network;
+            }
+
+            AssertResumesExactly(Build, (network, options) => NetworkTrainer.FitSequences(network, sequences, targets, options),
+                                 () => new TrainingOptions
+                                 {
+                                     Epochs = 5, BatchSize = 2, BatchOptions = new BatchOptions { ChunkSize = 1 }, Seed = 2,
+                                     Augmentation = new AugmentationPipeline { new TimeMasking(2), new GaussianNoise(0.05f) }
+                                 });
+        }
+
+        [Fact]
+        public void Resume_RejectsAnotherAugmentationSetting()
+        {
+            using var directory = new TemporaryDirectory();
+            NetworkTrainer.Fit(Matrix(), MatrixInputs, MatrixTargets, new TrainingOptions
+            {
+                Epochs = 2, Seed = 1, Augmentation = new AugmentationPipeline { new GaussianNoise(0.1f) }, Checkpoints = new CheckpointOptions { Directory = directory.Path }
+            });
+            Assert.Throws<InvalidDataException>(() => NetworkTrainer.Fit(Matrix(), MatrixInputs, MatrixTargets, new TrainingOptions { Epochs = 3, ResumeFrom = directory.Path }));
         }
 
         [Fact]

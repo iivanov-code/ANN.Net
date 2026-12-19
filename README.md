@@ -342,11 +342,12 @@ weights bit for bit and the same `TrainingResult` (every `EpochResult` with its 
 `BestLoss`, `BestMetric`, `BestNetwork`, `StoppedEarly`). Resuming restores into the network passed to training its
 weights, optimizer state (also Lookahead's slow weights), frozen tensors, the running averages of batch normalization and the positions of every dropout mask, also those of the
 replicas that `TrainBatch` trains on; and into the loop the epoch, the history, early stopping (best value, its epoch,
-the epochs since), the position of the learning rate schedule, and the random numbers and sample order of the
-shuffling. Gradient accumulation needs nothing: the training loop applies the last accumulated group at the end of every
+the epochs since), the position of the learning rate schedule, the random numbers and sample order of the
+shuffling, and the random numbers of the data augmentation (`Augmentation`). Gradient accumulation needs nothing: the training loop applies the last accumulated group at the end of every
 epoch, and checkpoints are only written between epochs. The tests interrupt and resume matrix, convolutional,
 transformer, recurrent, encoder-decoder and graph neural networks (with dropout, batch normalization, gradient
-accumulation, schedules and Lookahead), sample by sample and in batches, and `NetworkTrainer.Distill`.
+accumulation, schedules, Lookahead and data augmentation), sample by sample and in batches, and `NetworkTrainer.Distill`.
+Resuming with or without augmentation where the checkpoint was made the other way throws `InvalidDataException`.
 
 A checkpoint after epoch 12 is two files: `checkpoint-000012.ann` (or `.annm`), the network saved with
 `NetworkSerializer` (matrix and convolutional networks) or `ModelSerializer` (transformers, encoder-decoder, recurrent
