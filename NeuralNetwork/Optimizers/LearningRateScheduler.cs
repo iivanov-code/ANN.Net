@@ -42,6 +42,22 @@ namespace ANN.Net.Optimizers
         }
 
         /// <summary>
+        /// The starting learning rates, in the order of the optimizers
+        /// </summary>
+        internal IReadOnlyList<float> BaseRates => baseRates;
+
+        /// <summary>
+        /// Continues a resumed training at update <paramref name="step"/>
+        /// </summary>
+        internal void Resume(int step)
+        {
+            if (step < 0) throw new System.IO.InvalidDataException($"Invalid learning rate schedule step {step}");
+
+            Step = step;
+            Apply();
+        }
+
+        /// <summary>
         /// Puts back the learning rates the optimizers had when the scheduler was made
         /// </summary>
         public void Restore()

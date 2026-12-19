@@ -155,6 +155,16 @@ namespace ANN.Net.Serialization
         public ulong? Seed { get; set; }
 
         /// <summary>
+        /// Training propagations of the dropout so far, which pick the next mask; null for none
+        /// </summary>
+        public ulong? Position { get; set; }
+
+        /// <summary>
+        /// Positions of the dropout's training replicas of mini-batches, by replica; null before the first batch
+        /// </summary>
+        public List<ulong> Replicas { get; set; }
+
+        /// <summary>
         /// Convolution and dense weights; the gamma of batch normalization
         /// </summary>
         public ParametersDocument Weights { get; set; }

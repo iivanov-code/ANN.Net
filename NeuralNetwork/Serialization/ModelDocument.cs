@@ -86,6 +86,11 @@ namespace ANN.Net.Serialization
         public ulong Seed { get; set; }
 
         public ulong Position { get; set; }
+
+        /// <summary>
+        /// Positions of the training replicas of mini-batches, by replica; null before the first batch
+        /// </summary>
+        public List<ulong> Replicas { get; set; }
     }
 
     internal sealed class RandomDocument

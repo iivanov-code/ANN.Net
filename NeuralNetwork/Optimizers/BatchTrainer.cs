@@ -43,6 +43,17 @@ namespace ANN.Net.Optimizers
         public static ReplicaContext ForEnumeration() => new ReplicaContext(enumerating: true);
 
         /// <summary>
+        /// Whether this context only lists the tensors of the network (<see cref="ForEnumeration"/>)
+        /// </summary>
+        public bool IsEnumeration => enumerating;
+
+        /// <summary>
+        /// State of the network that is not trained but changes in training, such as the running averages of batch
+        /// normalization, in the order the replica was built; a checkpoint keeps it with the tensors
+        /// </summary>
+        public List<Quad[]> Buffers { get; } = new List<Quad[]>();
+
+        /// <summary>
         /// The dropouts of the network, in the order the replica was built
         /// </summary>
         public List<Utils.Dropout> Dropouts { get; } = new List<Utils.Dropout>();

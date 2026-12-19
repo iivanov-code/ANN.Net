@@ -124,7 +124,9 @@ namespace ANN.Net.Serialization
                     {
                         Type = ConvolutionalLayerType.Dropout,
                         Rate = dropout.Rate,
-                        Seed = dropout.Dropout.Seed
+                        Seed = dropout.Dropout.Seed,
+                        Position = dropout.Dropout.Position == 0 ? null : dropout.Dropout.Position,
+                        Replicas = ModelSerializer.ReplicaPositions(dropout.Dropout)
                     };
 
                 case ReshapeLayer reshape:
@@ -573,6 +575,7 @@ namespace ANN.Net.Serialization
 
                 case DropoutLayer dropout when document.Seed.HasValue:
                     dropout.RestoreSeed(document.Seed.Value);
+                    dropout.Dropout.Restore(document.Seed.Value, document.Position ?? 0, document.Replicas);
                     break;
 
                 case GroupNormalizationLayer normalization:

@@ -40,7 +40,13 @@ namespace ANN.Net.Serialization
             if (layers.Any(x => x.Dropout != null))
             {
                 document.Dropout = layers.Take(layers.Count - 1)
-                    .Select(x => x.Dropout == null ? null : new DropoutDocument { Rate = x.Dropout.Rate, Seed = x.Dropout.Seed })
+                    .Select(x => x.Dropout == null ? null : new DropoutDocument
+                    {
+                        Rate = x.Dropout.Rate,
+                        Seed = x.Dropout.Seed,
+                        Position = x.Dropout.Position == 0 ? null : x.Dropout.Position,
+                        Replicas = ModelSerializer.ReplicaPositions(x.Dropout)
+                    })
                     .ToList();
             }
 
@@ -153,6 +159,7 @@ namespace ANN.Net.Serialization
                 if (!(dropout[l].Rate >= 0 && dropout[l].Rate < 1)) throw new System.IO.InvalidDataException($"Invalid dropout rate {dropout[l].Rate}");
 
                 network.Layers[l].Dropout = new Utils.Dropout(dropout[l].Rate, dropout[l].Seed);
+                network.Layers[l].Dropout.Restore(dropout[l].Seed, dropout[l].Position ?? 0, dropout[l].Replicas);
             }
 
             return network;

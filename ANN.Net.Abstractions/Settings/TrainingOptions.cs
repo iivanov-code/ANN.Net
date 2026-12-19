@@ -77,6 +77,22 @@ namespace ANN.Net.Abstractions.Settings
         public bool KeepBestNetwork { get; set; } = true;
 
         /// <summary>
+        /// Writes checkpoints to disk during training, from which an interrupted training continues with
+        /// <see cref="ResumeFrom"/>. Null (the default) writes none
+        /// </summary>
+        public CheckpointOptions Checkpoints { get; set; }
+
+        /// <summary>
+        /// Continues an interrupted training from a checkpoint of <see cref="Checkpoints"/>: a checkpoint file (its
+        /// <c>.json</c> file or its network file) or a checkpoint directory, whose latest checkpoint is taken; a directory
+        /// without checkpoints starts afresh. The network passed to training must be built like the one that was
+        /// trained: its weights, optimizer state and dropout positions are replaced by those of the checkpoint, and the
+        /// epochs, the history, early stopping, the learning rate schedule and the shuffling continue where they were, so
+        /// the result is the same as that of a training that was not interrupted. Null (the default) starts afresh
+        /// </summary>
+        public string ResumeFrom { get; set; }
+
+        /// <summary>
         /// Also measures the fraction of correct samples: the largest output must be the largest target, or for a single
         /// output both must be on the same side of 0.5
         /// </summary>

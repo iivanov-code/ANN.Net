@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Linq;
 using ANN.Net.Optimizers;
 
 namespace ANN.Net.Utils
@@ -21,6 +23,10 @@ namespace ANN.Net.Utils
         private readonly Counter counter;
         private readonly Quad scale;
 
+        // the master's own: the counters of its training replicas by the index of the replica, kept here rather than in
+        // the replicas so that they outlive the replicas and can be saved with the network
+        private readonly List<Counter> replicaCounters = new List<Counter>();
+
         [NonSerialized]
         private Quad[] mask;
 
@@ -40,7 +46,9 @@ namespace ANN.Net.Utils
             Seed = master.Seed;
             scale = master.scale;
             stream = (ulong)context.Index + 1;
-            counter = new Counter();
+
+            // a training replica continues the masks of the replica with its index before it; listing the tensors draws none
+            counter = context.IsEnumeration ? new Counter() : master.ReplicaCounter(context.Index);
             context.Dropouts.Add(master);
 
             int index = context.LayerState.Count;
@@ -85,13 +93,40 @@ namespace ANN.Net.Utils
         public ulong Position => counter.Position;
 
         /// <summary>
-        /// Continues from a saved seed and position, so the masks go on as they would have
+        /// Training propagations so far of every training replica of the network, by the index of the replica, for
+        /// mini-batches; empty before the first batch
         /// </summary>
-        public void Restore(ulong seed, ulong position)
+        public IReadOnlyList<ulong> ReplicaPositions => replicaCounters.Select(x => x.Position).ToList();
+
+        /// <summary>
+        /// Continues from a saved seed and position, so the masks go on as they would have; with
+        /// <paramref name="replicaPositions"/> the masks of the training replicas as well (the replicas of later indexes
+        /// start afresh)
+        /// </summary>
+        public void Restore(ulong seed, ulong position, IReadOnlyList<ulong> replicaPositions = null)
         {
             Seed = seed;
             counter.Position = position;
             counter.BatchStart = position;
+            replicaPositions ??= Array.Empty<ulong>();
+            for (int i = 0; i < Math.Max(replicaPositions.Count, replicaCounters.Count); i++)
+            {
+                Counter replica = ReplicaCounter(i);
+                replica.Position = i < replicaPositions.Count ? replicaPositions[i] : 0;
+                replica.BatchStart = replica.Position;
+            }
+        }
+
+        /// <summary>
+        /// The counter of training replica <paramref name="index"/>
+        /// </summary>
+        private Counter ReplicaCounter(int index)
+        {
+            lock (replicaCounters)
+            {
+                while (replicaCounters.Count <= index) replicaCounters.Add(new Counter());
+                return replicaCounters[index];
+            }
         }
 
         /// <summary>

@@ -155,20 +155,31 @@ namespace ANN.Net
             if (training.Count == 0) throw new ArgumentException("The validation split leaves no training samples", nameof(options));
             CheckMonitor(options, validate != null && collector != null);
 
-            var random = options.Seed.HasValue ? new Random(options.Seed.Value) : new Random();
-            var scheduler = options.Schedule == null
-                ? null
-                : new Optimizers.LearningRateScheduler(optimizers ?? throw new NotSupportedException($"A {network.GetType().Name} has no optimizers to schedule"), options.Schedule);
+            if (options.Schedule != null && optimizers == null) throw new NotSupportedException($"A {network.GetType().Name} has no optimizers to schedule");
+
+            // checkpoints on disk, and the state of the training a checkpoint continues
+            TrainingCheckpoints checkpoints = TrainingCheckpoints.Start(network, options);
+            TrainingProgress resumed = checkpoints?.Resume(training, optimizers, options.Schedule != null);
+
+            Utils.ReplayableRandom random = resumed?.Random ?? new Utils.ReplayableRandom(options.Seed ?? Random.Shared.Next());
+            var scheduler = options.Schedule == null ? null : new Optimizers.LearningRateScheduler(optimizers, options.Schedule);
+            if (resumed != null) scheduler?.Resume(resumed.ScheduleStep);
             Action updated = scheduler == null ? () => { } : scheduler.Advance;
-            var history = new List<EpochResult>();
-            Quad? best = null, bestLoss = null;
-            int bestEpoch = 0, sinceBest = 0;
-            byte[] snapshot = null;
-            bool stoppedEarly = false, diverged = false, cancelled = false, canSnapshot = options.KeepBestNetwork;
+            var history = resumed?.History ?? new List<EpochResult>();
+            Quad? best = resumed?.Best, bestLoss = resumed?.BestLoss;
+            int bestEpoch = resumed?.BestEpoch ?? 0, sinceBest = resumed?.SinceBest ?? 0;
+            byte[] snapshot = options.KeepBestNetwork ? resumed?.Snapshot : null;
+            bool stoppedEarly = options.Patience.HasValue && sinceBest > options.Patience.Value, diverged = false, cancelled = false, canSnapshot = options.KeepBestNetwork;
+
+            TrainingProgress Progress(int epoch) => new TrainingProgress
+            {
+                Epoch = epoch, History = history, Best = best, BestLoss = bestLoss, BestEpoch = bestEpoch, SinceBest = sinceBest, Random = random, Order = training,
+                Scheduler = scheduler
+            };
 
             try
             {
-                for (int epoch = 1; epoch <= options.Epochs; epoch++)
+                for (int epoch = (resumed?.Epoch ?? 0) + 1; !stoppedEarly && epoch <= options.Epochs; epoch++)
                 {
                     if (options.Shuffle) Shuffle(training, random);
 
@@ -207,6 +218,8 @@ namespace ANN.Net
                                 snapshot = null;
                             }
                         }
+
+                        checkpoints?.SaveBest(snapshot);
                     }
                     else
                     {
@@ -227,9 +240,11 @@ namespace ANN.Net
                     history.Add(result);
 
                     if (diverged) break;
+                    checkpoints?.EpochEnded(Progress(epoch), epoch == options.Epochs || (options.Patience.HasValue && sinceBest > options.Patience.Value));
                     if (options.EpochCompleted != null && !options.EpochCompleted(result))
                     {
                         cancelled = true;
+                        checkpoints?.EpochEnded(Progress(epoch), true);
                         break;
                     }
 

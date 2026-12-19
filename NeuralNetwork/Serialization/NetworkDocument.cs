@@ -276,5 +276,15 @@ namespace ANN.Net.Serialization
         /// Seed of the dropout masks
         /// </summary>
         public ulong Seed { get; set; }
+
+        /// <summary>
+        /// Training propagations so far, which pick the next mask; null for none
+        /// </summary>
+        public ulong? Position { get; set; }
+
+        /// <summary>
+        /// Positions of the training replicas of mini-batches, by replica; null before the first batch
+        /// </summary>
+        public List<ulong> Replicas { get; set; }
     }
 }

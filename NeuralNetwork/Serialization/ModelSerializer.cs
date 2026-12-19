@@ -300,7 +300,7 @@ namespace ANN.Net
                 Kind = kind,
                 Tensors = context.Links.Count,
                 FrozenTensors = FrozenIndexes(context),
-                Dropouts = context.Dropouts.Count == 0 ? null : context.Dropouts.Select(x => new DropoutPositionDocument { Seed = x.Seed, Position = x.Position }).ToList()
+                Dropouts = context.Dropouts.Count == 0 ? null : context.Dropouts.Select(x => new DropoutPositionDocument { Seed = x.Seed, Position = x.Position, Replicas = ReplicaPositions(x) }).ToList()
             };
 
             settings(document);
@@ -406,8 +406,13 @@ namespace ANN.Net
 
             List<DropoutPositionDocument> dropouts = document.Dropouts ?? new List<DropoutPositionDocument>();
             Require(dropouts.Count == context.Dropouts.Count, $"The {document.Kind} has {context.Dropouts.Count} dropouts, the file {dropouts.Count}");
-            for (int i = 0; i < dropouts.Count; i++) context.Dropouts[i].Restore(dropouts[i].Seed, dropouts[i].Position);
+            for (int i = 0; i < dropouts.Count; i++) context.Dropouts[i].Restore(dropouts[i].Seed, dropouts[i].Position, dropouts[i].Replicas);
         }
+
+        /// <summary>
+        /// The positions of the training replicas of a dropout, or null before the first batch
+        /// </summary>
+        internal static List<ulong> ReplicaPositions(Dropout dropout) => dropout.ReplicaPositions.Count == 0 ? null : dropout.ReplicaPositions.ToList();
 
         private static List<int> FrozenIndexes(ReplicaContext context)
         {

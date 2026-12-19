@@ -312,6 +312,60 @@ NetworkTrainer.FitGraphs(graphNetwork, graphs, targets, options, validationGraph
 Targets have one vector per position (or node; null where there is none), and `Accuracy` counts the positions whose
 largest output is the target's. Without validation data, `ValidationSplit` keeps the last samples apart.
 
+### Checkpoints on disk and resuming
+
+`Checkpoints` writes the training to disk as it goes, and `ResumeFrom` continues a training that was interrupted (a
+crash, a reboot, a preempted machine) from its latest checkpoint:
+
+```csharp
+var options = new TrainingOptions
+{
+    Epochs = 100, BatchSize = 32, ValidationSplit = 0.2f, Patience = 10, Seed = 1,
+    Checkpoints = new CheckpointOptions
+    {
+        Directory = "checkpoints",   // created when missing
+        Every = 5,                   // after every 5th epoch and after the last one (default 1)
+        KeepLast = 3,                // older checkpoints are deleted (default 3; 0 keeps all)
+        SaveBest = true,             // best.ann / best.annm whenever the monitored value improves (default)
+        OptimizerState = true        // Adam moments, step counts, Lookahead slow weights (default)
+    },
+    ResumeFrom = "checkpoints"       // its latest checkpoint; a directory without checkpoints starts afresh
+};
+
+IMatrixNetwork network = BuildNetwork();   // built like the one that was trained
+TrainingResult<IMatrixNetwork> result = NetworkTrainer.Fit(network, inputs, targets, options);
+string latest = NetworkTrainer.FindLatestCheckpoint("checkpoints");   // its .json file, or null
+```
+
+With the same options and data, a training that is interrupted and resumed ends exactly as one that was not: the same
+weights bit for bit and the same `TrainingResult` (every `EpochResult` with its validation metrics, `BestEpoch`,
+`BestLoss`, `BestMetric`, `BestNetwork`, `StoppedEarly`). Resuming restores into the network passed to training its
+weights, optimizer state (also Lookahead's slow weights), frozen tensors, the running averages of batch normalization and the positions of every dropout mask, also those of the
+replicas that `TrainBatch` trains on; and into the loop the epoch, the history, early stopping (best value, its epoch,
+the epochs since), the position of the learning rate schedule, and the random numbers and sample order of the
+shuffling. Gradient accumulation needs nothing: the training loop applies the last accumulated group at the end of every
+epoch, and checkpoints are only written between epochs. The tests interrupt and resume matrix, convolutional,
+transformer, recurrent, encoder-decoder and graph neural networks (with dropout, batch normalization, gradient
+accumulation, schedules and Lookahead), sample by sample and in batches, and `NetworkTrainer.Distill`.
+
+A checkpoint after epoch 12 is two files: `checkpoint-000012.ann` (or `.annm`), the network saved with
+`NetworkSerializer` (matrix and convolutional networks) or `ModelSerializer` (transformers, encoder-decoder, recurrent
+and graph neural networks) with its optimizer state, which also loads on its own; and `checkpoint-000012.json`, the
+state of the loop. Every file goes to a temporary file in the same directory first and is then renamed over the old
+one, so a crash never leaves a half-written checkpoint; the JSON file is written last and marks the checkpoint as
+complete. `ResumeFrom` also takes either file of a checkpoint; resuming from an earlier checkpoint than the latest
+replaces the later ones as training goes on. Notes:
+
+- The network passed in must have the same architecture (the same tensors, LoRA adapters and optimizer types), and the
+  training samples must be the same ones; otherwise resuming throws `InvalidDataException`. The learning rates, weight
+  decay and Lookahead settings come from the checkpoint.
+- `TrainingResult.BestNetwork` of a resumed training comes from `best.ann`, so keep `SaveBest` on. If that file holds a
+  later best network than the checkpoint (the training went on after it), the resumed training finds it again when it
+  reaches that epoch.
+- Without `OptimizerState` the optimizers start afresh after resuming, so the result differs.
+- Checkpoints support the networks above; other networks (neuron, graph, nested ones) throw `NotSupportedException`.
+  Save those with `NetworkSerializer` from the `EpochCompleted` callback instead.
+
 ## Metrics
 
 `Metrics` (namespace `ANN.Net.Evaluation`) measures predictions beyond loss and accuracy. Classification takes rows of
@@ -1482,7 +1536,10 @@ NetworkSerializer.Save(network, "checkpoint.ann", new SaveOptions { OptimizerSta
 INetwork resumed = NetworkSerializer.Load("checkpoint.ann");   // trains on exactly like network
 ```
 
-This covers neuron, graph, matrix and convolutional networks, also inside networks of networks. Each weight's
+This covers neuron, graph, matrix and convolutional networks, also inside networks of networks; the dropout of matrix
+and convolutional networks continues with the masks it would have drawn, in `TrainBatch` too. To checkpoint a whole
+training run, with its epochs, history and shuffling, see
+[Checkpoints on disk and resuming](#checkpoints-on-disk-and-resuming). Each weight's
 optimizer adds its state: two values and the step count for Adam, AdamW, AdaMax, Nadam and LAMB, three for AMSGrad,
 two for Adadelta, one for RMSprop, Momentum, Nesterov, Adagrad and Lion, and nothing for plain gradient descent; with
 Lookahead in the middle of a cycle also the slow weight and the position in the cycle. The tests train every optimizer, save, load and
@@ -1511,9 +1568,8 @@ A file is a short JSON header with the settings, followed by every weight array 
 and weight decay, so it is about four bytes per parameter (twelve with the state of Adam). The header also records how
 far the dropout masks and the random numbers of word2vec and of the language model (shuffling and sampling) have got,
 so with `OptimizerState` a loaded model trains on bit for bit as the saved one would have, including the windows,
-negative samples and dropped values it draws; the tests check this for every kind of model. Two things start afresh:
-the dropout masks of the copies `TrainBatch` trains on, so batch training with dropout continues with other (equally
-random) masks, and the expert usage counts of a mixture-of-experts transformer. Transformers with
+negative samples and dropped values it draws, also those of the copies `TrainBatch` trains on; the tests check this
+for every kind of model. The expert usage counts of a mixture-of-experts transformer start afresh. Transformers with
 `FeedForwardType.NeuronGraph` cannot be saved this way, and a language model needs one of the tokenizers of the library
 (BPE, or a subword tokenizer: trained or loaded from a pretrained file).
 

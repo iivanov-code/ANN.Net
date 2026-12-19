@@ -60,6 +60,8 @@ namespace ANN.Net.Convolutional
             Beta = new Parameters(master.Beta, context, "beta");
             RunningMean = master.RunningMean;
             RunningVariance = master.RunningVariance;
+            context.Buffers.Add(RunningMean);
+            context.Buffers.Add(RunningVariance);
 
             recorded = new List<(double[] Mean, double[] Variance)>();
             int index = context.LayerState.Count;
