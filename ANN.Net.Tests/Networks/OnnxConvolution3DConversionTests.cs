@@ -151,6 +151,17 @@ namespace ANN.Net.Tests.Networks
         }
 
         [Fact]
+        public void AddOfAVolumeAndTheInput_ConvertsAsASkipConnection()
+        {
+            // no residual block (one convolution), so the sum becomes a skip connection from the input
+            var g = new G();
+            string a = Conv(g, "input", new long[] { 1, 1, 1, 1, 1 }, 1);
+            string x = g.Node("Add", new[] { a, "input" });
+            IConvolutionalNetwork network = AssertConverts(Model(g, x, new long[] { -1, 1, 2, 2, 2 }), 1, 2, 2, 2);
+            Assert.Contains(((ConvolutionalNetwork)network).Layers, layer => layer is SkipMergeLayer { Concatenate: false });
+        }
+
+        [Fact]
         public void Unsupported3DNodes_AreRefused()
         {
             // average pooling that counts the padding
@@ -158,13 +169,6 @@ namespace ANN.Net.Tests.Networks
             string x = g.Node("AveragePool", new[] { "input" }, G.Attributes(Ints("kernel_shape", 2, 2, 2), Ints("pads", 1, 1, 1, 1, 1, 1), G.IntAttribute("count_include_pad", 1)));
             NotSupportedException exception = Assert.Throws<NotSupportedException>(() => OnnxImporter.ToConvolutionalNetwork(OnnxImporter.Load(Model(g, x, new long[] { -1, 1, 3, 3, 3 }))));
             Assert.Contains("counts the padding", exception.Message, StringComparison.Ordinal);
-
-            // a residual Add of volumes
-            g = new G();
-            string a = Conv(g, "input", new long[] { 1, 1, 1, 1, 1 }, 1);
-            x = g.Node("Add", new[] { a, "input" });
-            exception = Assert.Throws<NotSupportedException>(() => OnnxImporter.ToConvolutionalNetwork(OnnxImporter.Load(Model(g, x, new long[] { -1, 1, 2, 2, 2 }))));
-            Assert.Contains("not a residual block", exception.Message, StringComparison.Ordinal);
 
             // more than three spatial axes
             g = new G();

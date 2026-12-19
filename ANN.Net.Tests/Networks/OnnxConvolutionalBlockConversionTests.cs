@@ -343,15 +343,21 @@ namespace ANN.Net.Tests.Networks
             g = new G();
             string a = Conv(g, "input", 2, 3, new[] { 1, 1 }, 1), b = Conv(g, "input", 2, 3, new[] { 1, 1 }, 3);
             AssertRefused(Model(g, g.Node("Mul", new[] { a, b }), new long[] { -1, 2, 2, 2 }), "squeeze-and-excitation");
+        }
 
-            // a residual block whose squeeze-and-excitation layer has no channels / reduction neurons with ReLU
-            g = new G();
+        [Fact]
+        public void ResidualSumWithATanhSqueezeExcitation_ConvertsAsASkipConnection()
+        {
+            // no residual block layer (its squeeze-and-excitation has a ReLU hidden layer), so the layers convert one by
+            // one and the activated sum becomes a skip connection from the input
+            var g = new G();
             string main = g.Node("Relu", new[] { Conv(g, "input", 4, 4, new[] { 3, 3 }, 1, attributes: Ints("pads", 1, 1, 1, 1)) });
             main = Conv(g, main, 4, 4, new[] { 3, 3 }, 3, attributes: Ints("pads", 1, 1, 1, 1));
             string scale = g.Node("Tanh", new[] { Conv(g, g.Node("GlobalAveragePool", new[] { main }), 4, 2, new[] { 1, 1 }, 5) });
             scale = g.Node("Sigmoid", new[] { Conv(g, scale, 2, 4, new[] { 1, 1 }, 7) });
-            x = g.Node("Relu", new[] { g.Node("Add", new[] { g.Node("Mul", new[] { main, scale }), "input" }) });
-            AssertRefused(Model(g, x, new long[] { -1, 4, 3, 3 }), "ReLU hidden layer");
+            string x = g.Node("Relu", new[] { g.Node("Add", new[] { g.Node("Mul", new[] { main, scale }), "input" }) });
+            IConvolutionalNetwork network = AssertConverts(Model(g, x, new long[] { -1, 4, 3, 3 }), 4, 3, 3);
+            Assert.Contains(Layers(network), layer => layer is SkipMergeLayer { Concatenate: false });
         }
 
         private static void AssertRefused(byte[] model, string reason)

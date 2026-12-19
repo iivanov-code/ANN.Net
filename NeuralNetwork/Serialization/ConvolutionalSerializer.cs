@@ -26,7 +26,13 @@ namespace ANN.Net.Serialization
                 OutputActivationType = settings.OutputActivationType,
                 OptimizerType = settings.OptimizerType,
                 Training = network.Training,
-                Layers = network.Layers.Select(ToDocument).ToList(),
+                Layers = network.Layers.Select((x, i) =>
+                {
+                    ConvolutionalLayerDocument layer = ToDocument(x);
+                    layer.SaveAs = network.Skips.NameOf(i);
+                    return layer;
+                }).ToList(),
+                SaveInputAs = network.Skips.InputName,
                 FrozenTensors = FineTuning.NetworkTensor.FrozenNames(network),
                 Lora = network.Lora,
                 LoraTensors = FineTuning.LoraPersistence.Save(network.LoraTargetsOf(Abstractions.Enums.LoraTargets.All))
@@ -249,6 +255,18 @@ namespace ANN.Net.Serialization
                         Main = new List<ConvolutionalLayerDocument> { ToDocument(attention.Spatial) }
                     };
 
+                case SkipMergeLayer merge:
+                    return new ConvolutionalLayerDocument
+                    {
+                        Type = merge.Concatenate ? ConvolutionalLayerType.ConcatenateSkip : ConvolutionalLayerType.AddSkip,
+                        Activation = merge.ActivationType,
+                        From = merge.From,
+                        Alignment = merge.Alignment,
+                        FirstChannel = merge.FirstChannel,
+                        Channels = merge.Channels,
+                        SkipFirst = merge.Concatenate ? merge.SkipFirst : null
+                    };
+
                 default:
                     throw new NotSupportedException($"Saving a {layer.GetType().Name} is not supported");
             }
@@ -294,12 +312,15 @@ namespace ANN.Net.Serialization
                 OutputDimension = document.OutputDimension,
                 OutputApplySoftMax = document.OutputApplySoftMax,
                 OutputActivationType = document.OutputActivationType,
-                OptimizerType = document.OptimizerType
+                OptimizerType = document.OptimizerType,
+                SaveInputAs = document.SaveInputAs
             };
 
             foreach (ConvolutionalLayerDocument layer in outputLayer ? layers.Take(layers.Count - 1) : layers)
             {
-                settings.Layers.Add(ToSettings(layer));
+                ConvolutionalLayerSettings layerSettings = ToSettings(layer);
+                layerSettings.SaveAs = layer.SaveAs;
+                settings.Layers.Add(layerSettings);
             }
 
             var network = new ConvolutionalNetwork(settings) { Training = document.Training };
@@ -523,6 +544,20 @@ namespace ANN.Net.Serialization
                         NormalizationGroups = layer.Groups ?? 0,
                         Residual = layer.Residual ?? true
                     };
+
+                case ConvolutionalLayerType.ConcatenateSkip:
+                case ConvolutionalLayerType.AddSkip:
+                {
+                    SkipMergeSettings merge = layer.Type == ConvolutionalLayerType.ConcatenateSkip
+                        ? new ConcatenateSkipSettings { SkipFirst = layer.SkipFirst ?? false }
+                        : new AddSkipSettings();
+                    merge.From = layer.From ?? throw new InvalidDataException("A skip merge is missing the name of the saved values it reads");
+                    merge.Alignment = layer.Alignment ?? Abstractions.Enums.SkipAlignment.Exact;
+                    merge.FirstChannel = layer.FirstChannel ?? 0;
+                    merge.Channels = layer.Channels ?? 0;
+                    merge.ActivationType = layer.Activation ?? Abstractions.Enums.ActivationTypes.Identity;
+                    return merge;
+                }
 
                 case ConvolutionalLayerType.ConvolutionalBlockAttention:
                     return new ConvolutionalBlockAttentionLayerSettings

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using ANN.Net.Abstractions.Enums;
 using ANN.Net.Convolutional;
@@ -9,7 +10,8 @@ namespace ANN.Net.Onnx
     /// ONNX graph of a convolutional network: the flat input is reshaped to [batch, channels, height, width] (or [batch,
     /// channels, depth, height, width] for 3-D layers), then
     /// Conv, ConvTranspose, BatchNormalization, MaxPool / AveragePool / GlobalAveragePool, Resize, residual Add, Reshape, Flatten
-    /// and MatMul + Add with their activations follow, and Softmax for soft-max outputs. Group, instance and layer
+    /// and MatMul + Add with their activations follow, and Softmax for soft-max outputs. Skip merges read the value of the
+    /// layer that saved it with Concat or Add (see <see cref="EmitMerge"/>). Group, instance and layer
     /// normalization, squeeze-and-excitation and the attention layers become the operators of opset 13 that compute them
     /// (see <see cref="EmitBlock"/>). Batch normalization uses its running averages, so the
     /// model computes what the network computes when it is not training
@@ -50,10 +52,15 @@ namespace ANN.Net.Onnx
         public string Emit(string value)
         {
             int rank = Flat;
+            SkipPlan skips = network.Skips;
+            var saved = new (string Value, int Rank)[skips.SlotCount];
+            if (skips.InputSlot >= 0) saved[skips.InputSlot] = (value, rank);
 
-            foreach (IConvolutionalLayer layer in network.Layers)
+            for (int l = 0; l < network.Layers.Count; l++)
             {
-                value = Emit(layer, value, ref rank);
+                IConvolutionalLayer layer = network.Layers[l];
+                value = layer is SkipMergeLayer merge ? EmitMerge(merge, value, saved[merge.Slot], ref rank) : Emit(layer, value, ref rank);
+                if (skips.SlotOf(l) is int slot and >= 0) saved[slot] = (value, rank);
             }
 
             if (rank != Flat)
@@ -202,6 +209,64 @@ namespace ANN.Net.Onnx
                 default:
                     return EmitBlock(layer, value, ref rank) ?? throw new NotSupportedException($"A {layer.GetType().Name} cannot be exported to ONNX");
             }
+        }
+
+        /// <summary>
+        /// A skip merge: the saved value, brought to the rank of the current one, a Slice of its channels and of the middle
+        /// of a center crop, an AveragePool for pooled alignment, then Concat along the channels or Add, and the activation
+        /// </summary>
+        private string EmitMerge(SkipMergeLayer merge, string value, (string Value, int Rank) saved, ref int rank)
+        {
+            Shape input = merge.InputShape, skipShape = merge.SkipShape;
+            int needed = rank == Volume || input.Depth > 1 || skipShape.Depth > 1 ? Volume : Image;
+            value = Spatial(value, input, needed, ref rank);
+            string skip = saved.Rank == needed ? saved.Value : Reshape(saved.Value, skipShape, needed);
+            bool volume = needed == Volume;
+
+            var starts = new List<long>();
+            var ends = new List<long>();
+            var axes = new List<long>();
+            if (merge.FirstChannel != 0 || merge.Channels != skipShape.Channels)
+            {
+                starts.Add(merge.FirstChannel);
+                ends.Add(merge.FirstChannel + merge.Channels);
+                axes.Add(1);
+            }
+
+            if (merge.Alignment == SkipAlignment.CenterCrop)
+            {
+                long[] offsets = Axes(merge.CropOffset, volume), sizes = Axes(new Triple(input.Depth, input.Height, input.Width), volume);
+                long[] whole = Axes(new Triple(skipShape.Depth, skipShape.Height, skipShape.Width), volume);
+                for (int a = 0; a < offsets.Length; a++)
+                {
+                    if (sizes[a] == whole[a]) continue;
+                    starts.Add(offsets[a]);
+                    ends.Add(offsets[a] + sizes[a]);
+                    axes.Add(a + 2);
+                }
+            }
+
+            if (axes.Count > 0)
+            {
+                skip = graph.Node("Slice", new[]
+                {
+                    skip, graph.Int64s("slice_starts", starts.ToArray()), graph.Int64s("slice_ends", ends.ToArray()), graph.Int64s("slice_axes", axes.ToArray())
+                });
+            }
+
+            if (merge.Alignment == SkipAlignment.AveragePool && merge.PoolSize.Volume > 1)
+            {
+                skip = graph.Node("AveragePool", new[] { skip }, w =>
+                {
+                    OnnxGraph.IntsAttribute("kernel_shape", Axes(merge.PoolSize, volume))(w);
+                    OnnxGraph.IntsAttribute("strides", Axes(merge.PoolSize, volume))(w);
+                });
+            }
+
+            value = merge.Concatenate
+                ? graph.Node("Concat", merge.SkipFirst ? new[] { skip, value } : new[] { value, skip }, OnnxGraph.IntAttribute("axis", 1))
+                : graph.Node("Add", new[] { value, skip });
+            return OnnxActivations.Apply(graph, value, merge.ActivationType);
         }
 
         /// <summary>

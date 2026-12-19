@@ -20,12 +20,14 @@ namespace ANN.Net.Compact
     {
         private readonly IOperation[] operations;
         private readonly bool softMax;
+        private readonly int slots;
 
         public CompactConvolutionalNetwork(ConvolutionalNetwork network, CompactOptions options = null)
         {
             options ??= new CompactOptions();
             Precision = options.Precision;
-            operations = Compile(network.Layers, options).ToArray();
+            operations = Compile(network.Layers, options, network.Skips).ToArray();
+            slots = Slots(operations);
 
             // weights are pruned and stored once the threshold over all of them is known
             float threshold = options.Threshold(operations.SelectMany(x => x.Weights));
@@ -42,6 +44,7 @@ namespace ANN.Net.Compact
         {
             this.operations = operations;
             this.softMax = softMax;
+            slots = Slots(operations);
             InputCount = inputCount;
             OutputCount = outputCount;
             Precision = precision;
@@ -84,10 +87,12 @@ namespace ANN.Net.Compact
             CompactIO.Require(count >= 0 && count <= 10_000, "Invalid number of operations");
 
             var operations = new IOperation[count];
+            var slots = new Dictionary<int, int>();
             for (int i = 0; i < count; i++)
             {
                 operations[i] = ReadOperation(reader, precision, inputSize, depth);
                 CompactIO.Require(operations[i].InputSize == inputSize, $"Operation {i} takes {operations[i].InputSize} values but gets {inputSize}");
+                CheckSlots(operations[i], slots);
                 inputSize = operations[i].OutputSize;
             }
 
@@ -117,6 +122,8 @@ namespace ANN.Net.Compact
                 13 => Pooling.ReadVolumetric(reader),
                 14 => Upsampling.ReadVolumetric(reader),
                 15 => GlobalAverage.ReadVolumetric(reader),
+                21 => SkipSave.Read(reader, depth),
+                22 => SkipMerge.Read(reader, depth),
                 _ => ReadBlock(kind, reader, precision, depth)
             };
         }
@@ -227,9 +234,21 @@ namespace ANN.Net.Compact
         private float[] Run(float[] values, bool parallel)
         {
             float[] current = values;
+            float[][] saved = slots == 0 ? null : new float[slots][];
             foreach (IOperation operation in operations)
             {
-                current = operation.Run(current, parallel);
+                switch (operation)
+                {
+                    case SkipSave save:
+                        saved[save.Slot] = current;
+                        break;
+                    case SkipMerge merge:
+                        current = merge.Merge(current, saved[merge.Slot]);
+                        break;
+                    default:
+                        current = operation.Run(current, parallel);
+                        break;
+                }
             }
 
             if (!softMax) return current;
@@ -239,14 +258,18 @@ namespace ANN.Net.Compact
             return Array.ConvertAll(outputs, x => (float)x);
         }
 
-        private static List<IOperation> Compile(IReadOnlyList<IConvolutionalLayer> layers, CompactOptions options)
+        /// <param name="skips">The values the layers keep for skip merges, which operations 21 keep; null inside blocks</param>
+        private static List<IOperation> Compile(IReadOnlyList<IConvolutionalLayer> layers, CompactOptions options, SkipPlan skips = null)
         {
+            skips ??= SkipPlan.None;
             var operations = new List<IOperation>();
+            if (skips.InputSlot >= 0) operations.Add(new SkipSave(skips.InputSlot, layers[0].InputShape.Size));
             for (int i = 0; i < layers.Count; i++)
             {
                 switch (layers[i])
                 {
-                    case ConvolutionLayer convolution when convolution.ActivationType == ActivationTypes.Identity
+                    // a convolution whose output is kept keeps it before the batch normalization
+                    case ConvolutionLayer convolution when convolution.ActivationType == ActivationTypes.Identity && skips.SlotOf(i) < 0
                                                         && i + 1 < layers.Count && layers[i + 1] is BatchNormalizationLayer normalization:
                         operations.Add(Convolution.Folded(convolution, normalization));
                         i++;
@@ -296,9 +319,15 @@ namespace ANN.Net.Compact
                         operations.Add(new Dense(dense));
                         break;
 
+                    case SkipMergeLayer merge:
+                        operations.Add(new SkipMerge(merge));
+                        break;
+
                     default:
                         throw new NotSupportedException($"A {layers[i].GetType().Name} cannot be compacted");
                 }
+
+                if (skips.SlotOf(i) is int slot and >= 0) operations.Add(new SkipSave(slot, layers[i].OutputShape.Size));
             }
 
             return operations;
