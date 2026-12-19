@@ -32,13 +32,22 @@ namespace ANN.Net.Embeddings
         private readonly Quad[] sampleTargets;
 
         [NonSerialized]
-        private Random random;
+        private ReplayableRandom random;
 
         private int[] lastInputRows;
         private int[] lastOutputTokens;
         private Quad[] lastHidden;
 
         public FastTextNetwork(FastTextSettings settings, IEnumerable<string> vocabulary)
+            : this(settings, vocabulary, null, initialize: true)
+        {
+        }
+
+        /// <summary>
+        /// A network whose rows are filled from <paramref name="random"/> (by default from the seed of the settings), or
+        /// left at zero for a saved network whose rows are loaded next
+        /// </summary>
+        internal FastTextNetwork(FastTextSettings settings, IEnumerable<string> vocabulary, ReplayableRandom random, bool initialize)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             if (vocabulary == null) throw new ArgumentNullException(nameof(vocabulary));
@@ -55,7 +64,7 @@ namespace ANN.Net.Embeddings
             this.bucketCount = useSubwords ? settings.BucketCount : 0;
 
             this.Optimizers = new List<LearningRateOptimizer>();
-            this.random = CreateRandom(settings.Seed);
+            this.random = random ?? CreateRandom(settings.Seed);
 
             int vocabularySize = this.words.Length;
             int dimension = settings.EmbeddingDimension;
@@ -72,7 +81,7 @@ namespace ANN.Net.Embeddings
                 this.inputRows[row] = new Quad[dimension];
                 // every row is updated as a whole, so it gets one optimizer
                 this.inputOptimizers[row] = ArrayOptimizer.Create(settings.OptimizerType, dimension, this.Optimizers);
-                for (int d = 0; d < dimension; d++)
+                for (int d = 0; initialize && d < dimension; d++)
                 {
                     this.inputRows[row][d] = (Quad)(this.random.NextDouble() * 2 * limit - limit);
                 }
@@ -113,7 +122,51 @@ namespace ANN.Net.Embeddings
 
         public ICollection<LearningRateOptimizer> Optimizers { get; }
 
-        private Random Random => this.random ?? (this.random = CreateRandom(this.settings.Seed));
+        internal ReplayableRandom Random => this.random ?? (this.random = CreateRandom(this.settings.Seed));
+
+        internal void RestoreRandom(ReplayableRandom restored) => this.random = restored;
+
+        /// <summary>
+        /// The settings the network works with: those it was built with, with the n-grams and the optimizer type it
+        /// has whatever the settings say now
+        /// </summary>
+        internal FastTextSettings Settings => new FastTextSettings
+        {
+            EmbeddingDimension = this.settings.EmbeddingDimension,
+            Architecture = this.settings.Architecture,
+            WindowSize = this.settings.WindowSize,
+            UseDynamicWindow = this.settings.UseDynamicWindow,
+            NegativeSamplesCount = this.settings.NegativeSamplesCount,
+            NoiseDistributionPower = this.settings.NoiseDistributionPower,
+            SubsamplingThreshold = this.settings.SubsamplingThreshold,
+            MinN = this.maxN > 0 ? (ushort)this.minN : this.settings.MinN,
+            MaxN = (ushort)this.maxN,
+            BucketCount = this.bucketCount,
+            Seed = this.settings.Seed,
+            OptimizerType = this.outputOptimizers[0].Type
+        };
+
+        /// <summary>
+        /// Every input row (the words, then the n-gram buckets) and then every output row, with its optimizer
+        /// </summary>
+        internal IEnumerable<(Quad[] Values, ArrayOptimizer Optimizer)> Rows =>
+            this.inputRows.Zip(this.inputOptimizers).Concat(this.outputRows.Zip(this.outputOptimizers));
+
+        /// <summary>
+        /// Sets the own row of every word, as the pretrained vectors of the reference implementation do
+        /// </summary>
+        internal void SetWordRows(IReadOnlyList<Quad[]> vectors)
+        {
+            if (vectors.Count != this.VocabularySize) throw new ArgumentException($"Expected {this.VocabularySize} vectors but found {vectors.Count}", nameof(vectors));
+
+            for (int token = 0; token < vectors.Count; token++)
+            {
+                if (vectors[token].Length != this.EmbeddingDimension)
+                    throw new ArgumentException($"The vector of '{this.words[token]}' has {vectors[token].Length} values, not {this.EmbeddingDimension}", nameof(vectors));
+
+                vectors[token].CopyTo(this.inputRows[token], 0);
+            }
+        }
 
         public Quad[] Propagate(int[] inputTokens, int[] outputTokens)
         {
@@ -433,10 +486,7 @@ namespace ANN.Net.Embeddings
                 throw new ArgumentOutOfRangeException(parameterName, $"Token {token} is outside the vocabulary of size {this.VocabularySize}");
         }
 
-        private static Random CreateRandom(int? seed)
-        {
-            return seed.HasValue ? new Random(seed.Value) : new Random(NetworkUtils.Rand.Next());
-        }
+        private static ReplayableRandom CreateRandom(int? seed) => ReplayableRandom.Create(seed);
 
         private static Dictionary<string, int> CreateIndex(string[] words)
         {

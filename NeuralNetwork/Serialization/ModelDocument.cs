@@ -21,6 +21,16 @@ namespace ANN.Net.Serialization
 
         public Word2VecSettings Word2Vec { get; set; }
 
+        /// <summary>
+        /// A fastText network, with its vocabulary in <see cref="Words"/>
+        /// </summary>
+        public FastTextSettings FastText { get; set; }
+
+        /// <summary>
+        /// The vocabulary of a fastText network; the position of a word is its token id
+        /// </summary>
+        public List<string> Words { get; set; }
+
         public BpeTokenizerSettings Tokenizer { get; set; }
 
         /// <summary>

@@ -20,7 +20,7 @@ using ANN.Net.Utils;
 namespace ANN.Net
 {
     /// <summary>
-    /// Saves transformers, encoder-decoder transformers, graph neural networks, recurrent networks, word2vec embeddings, tokenizers (BPE,
+    /// Saves transformers, encoder-decoder transformers, graph neural networks, recurrent networks, word2vec and fastText embeddings, tokenizers (BPE,
     /// WordPiece, unigram, SentencePiece and the ones loaded by <see cref="TokenizerLoader"/>) and language models so that they load
     /// ready to train on, unlike the compact copies of <see cref="CompactNetworkSerializer"/>, which only compute
     /// outputs. A file is a JSON header with the settings and the positions of the dropout masks and random numbers,
@@ -246,6 +246,9 @@ namespace ANN.Net
                         Tensors = rows.Count
                     };
 
+                case FastTextNetwork fastText:
+                    return DescribeFastText(fastText, tensors);
+
                 case BpeTokenizer tokenizer:
                     return new ModelDocument
                     {
@@ -350,6 +353,9 @@ namespace ANN.Net
                         tensors.AddRange(rows.Select(x => ((TensorValues)(() => x.Values), x.Optimizer)));
                         word2Vec.RestoreRandom(Resume(document.Random));
                         return word2Vec;
+
+                    case FastTextKind:
+                        return BuildFastText(document, tensors);
 
                     case TokenizerKind:
                         var tokenizer = new BpeTokenizer(Required(document.Tokenizer, "tokenizer settings"));

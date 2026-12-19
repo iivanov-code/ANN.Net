@@ -1550,7 +1550,7 @@ the state drifts apart.
 
 `ModelSerializer` saves the networks that work on sequences so that they load ready to train on, where a compact copy
 only computes outputs: transformers (also mixture-of-experts and encoder-decoder transformers), recurrent networks,
-word2vec embeddings, tokenizers, and language models with their tokenizer, network and embeddings in one file:
+word2vec and fastText embeddings, tokenizers, and language models with their tokenizer, network and embeddings in one file:
 
 ```csharp
 ModelSerializer.Save(languageModel, "model.annm", new SaveOptions { OptimizerState = true });
@@ -1559,6 +1559,8 @@ ILanguageModel model = ModelSerializer.LoadLanguageModel("model.annm");
 ModelSerializer.Save(transformer, stream);               // LoadSequence: transformers and recurrent networks
 ModelSerializer.Save(encoderDecoder, stream);            // LoadEncoderDecoder
 ModelSerializer.Save(word2Vec, stream);                  // LoadEmbeddings
+ModelSerializer.Save(fastText, stream);                  // LoadFastText (or LoadEmbeddings): vocabulary, n-gram buckets
+ModelSerializer.SaveWordVectors(fastText, "words.vec");  // LoadWordVectors: the .vec text format of fastText
 ModelSerializer.Save(tokenizer, stream);                 // LoadTokenizer
 ModelSerializer.Save(gan, stream);                       // LoadGan: both networks (see "Generative models")
 ModelSerializer.Save(diffusionModel, stream);            // LoadDiffusion: the denoiser and its schedule
@@ -1566,7 +1568,7 @@ ModelSerializer.Save(diffusionModel, stream);            // LoadDiffusion: the d
 
 A file is a short JSON header with the settings, followed by every weight array in binary form with its learning rate
 and weight decay, so it is about four bytes per parameter (twelve with the state of Adam). The header also records how
-far the dropout masks and the random numbers of word2vec and of the language model (shuffling and sampling) have got,
+far the dropout masks and the random numbers of word2vec, fastText and the language model (shuffling and sampling) have got,
 so with `OptimizerState` a loaded model trains on bit for bit as the saved one would have, including the windows,
 negative samples and dropped values it draws, also those of the copies `TrainBatch` trains on; the tests check this
 for every kind of model. The expert usage counts of a mixture-of-experts transformer start afresh. Transformers with
@@ -3107,6 +3109,35 @@ row takes the whole gradient of the hidden vector, as in the reference
 implementation, rather than a share of it. The input matrix has one row per
 word plus one per bucket, each with its optimizer, so `BucketCount` drives the
 memory: 200,000 rows of 100 values are 80 MB before optimizer state.
+
+### Saving fastText networks
+
+`ModelSerializer` saves a fastText network with its settings, vocabulary, the
+input rows of the words and of every n-gram bucket and the output rows (and,
+with `SaveOptions.OptimizerState`, the state of every row's optimizer), and
+how far its random numbers have got. A loaded network gives the same vectors
+for every word, in the vocabulary or not, and trains on exactly as the saved
+one would have, with the same windows, subsampling and negative samples:
+
+```csharp
+ModelSerializer.Save(fastText, "words.annm", new SaveOptions { OptimizerState = true });
+IFastTextNetwork loaded = ModelSerializer.LoadFastText("words.annm");   // LoadEmbeddings works too
+
+// the word vectors in the text format of the reference implementation: "words dimension", then "word v1 v2 ..."
+ModelSerializer.SaveWordVectors(fastText, "words.vec");
+IFastTextNetwork vectors = ModelSerializer.LoadWordVectors("words.vec");               // subwords off: exactly the vectors
+IFastTextNetwork pretrained = ModelSerializer.LoadWordVectors("words.vec", settings);  // pretrained word rows, n-grams to train
+```
+
+`SaveWordVectors` writes the vector of every word of the vocabulary (its own
+row with its n-grams, as `GetWordVector` gives it) in full precision, and
+`LoadWordVectors` reads `.vec` files of the reference implementation too. A
+`.vec` file holds no n-grams: loaded without settings, the network has subwords
+off, so the words of the file have exactly their vectors and other words get
+the zero vector; with settings that have subwords, the vectors become the word
+rows and the n-gram rows start at random, as the `-pretrainedVectors` option of
+the reference implementation does. The binary `.bin` format of the reference
+implementation is not supported.
 
 ## Language model
 
